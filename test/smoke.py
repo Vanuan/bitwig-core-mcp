@@ -120,8 +120,6 @@ async def run():
                     "edit_audio_event_mix_and_fades",
                     "inspect_clip_container",
                     "edit_clip_container",
-                    "get_clip_properties",
-                    "set_clip_properties",
                     "transport",
                 ]
             )
@@ -581,69 +579,89 @@ async def run():
                     txt[:300],
                 )
                 res, txt = await call(
-                    "get_clip_properties", {"track_name": TRACK, "slot": SLOT}
+                    "inspect_clip_container", {"track_name": TRACK, "slot": SLOT}
                 )
                 data = json.loads(txt) if txt.startswith("{") else {}
                 clip = data.get("data", {}).get("clip", {}) if isinstance(data, dict) else {}
                 check(
-                    "get_clip_properties launcher",
+                    "inspect_clip_container launcher",
                     (not res.isError)
                     and data.get("ok") is True
-                    and clip.get("exists") is True
                     and clip.get("name") == "Core Smoke Clip"
-                    and clip.get("loopLength") is not None
+                    and clip.get("loopLengthBeats") is not None
                     and clip.get("loopEnabled") is not None,
                     txt[:500],
                 )
                 res, txt = await call(
-                    "set_clip_properties",
+                    "edit_clip_container",
                     {
                         "track_name": TRACK,
                         "slot": SLOT,
-                        "loop_start": 0.5,
-                        "loop_length": 3.0,
-                        "play_start": 0.25,
-                        "play_stop": 2.75,
-                        "loop_enabled": True,
+                        "loop_start_beat": 0.5,
+                        "loop_length_beats": 3.0,
+                        "play_start_beat": 0.25,
+                        "play_stop_beat": 2.75,
+                        "loop_enabled": False,
                         "name": "Core Smoke Clip 2",
                     },
                 )
                 data = json.loads(txt) if txt.startswith("{") else {}
                 pdata = data.get("data", {}) if isinstance(data, dict) else {}
-                clip = pdata.get("clip", {})
+                clip = pdata.get("after", {})
                 check(
-                    "set_clip_properties launcher",
+                    "edit_clip_container launcher (public route)",
                     (not res.isError)
                     and data.get("ok") is True
                     and data.get("verification") == "verified"
                     and pdata.get("verified") is True
-                    and abs(clip.get("loopStart", -1) - 0.5) < 1e-3
-                    and abs(clip.get("loopLength", -1) - 3.0) < 1e-3
-                    and abs(clip.get("playStart", -1) - 0.25) < 1e-3
-                    and abs(clip.get("playStop", -1) - 2.75) < 1e-3
-                    and clip.get("loopEnabled") is True
+                    and abs(clip.get("loopStartBeat", -1) - 0.5) < 1e-3
+                    and abs(clip.get("loopLengthBeats", -1) - 3.0) < 1e-3
+                    and abs(clip.get("playStartBeat", -1) - 0.25) < 1e-3
+                    and abs(clip.get("playStopBeat", -1) - 2.75) < 1e-3
+                    and clip.get("loopEnabled") is False
                     and clip.get("name") == "Core Smoke Clip 2"
                     and data.get("warnings") == [],
                     txt[:500],
                 )
-                res, txt = await call("get_clip_properties", {})
+                res, txt = await call(
+                    "edit_clip_container",
+                    {
+                        "track_name": TRACK,
+                        "slot": SLOT,
+                        "loop_enabled": True,
+                        "play_stop_beat": 2.75,
+                    },
+                )
+                data = json.loads(txt) if txt.startswith("{") else {}
+                pdata = data.get("data", {}) if isinstance(data, dict) else {}
                 check(
-                    "get_clip_properties requires target",
-                    res.isError is True and "slot or arranger_selected" in txt,
+                    "edit_clip_container playStop warning while looping",
+                    (not res.isError)
+                    and data.get("ok") is True
+                    and pdata.get("verified") is False
+                    and isinstance(data.get("warnings"), list)
+                    and len(data.get("warnings")) >= 1,
+                    txt[:500],
+                )
+                res, txt = await call("edit_clip_container", {})
+                check(
+                    "edit_clip_container requires target",
+                    res.isError is True and "slot, clip_index, or arranger_selected" in txt,
                     txt[:300],
                 )
             finally:
                 cleanup_slot(0, SLOT)
 
-            res, txt = await call("get_clip_properties", {"arranger_selected": True})
+            res, txt = await call("inspect_clip_container", {"arranger_selected": True})
             data = json.loads(txt) if txt.startswith("{") else {}
             clip = data.get("data", {}).get("clip", {}) if isinstance(data, dict) else {}
             check(
-                "get_clip_properties arranger_selected (read-only)",
+                "inspect_clip_container arranger_selected (read-only)",
                 (not res.isError)
                 and data.get("ok") is True
-                and "exists" in clip
-                and "loopLength" in clip,
+                and "name" in clip
+                and "loopLengthBeats" in clip
+                and "playStartBeat" in clip,
                 txt[:400],
             )
 

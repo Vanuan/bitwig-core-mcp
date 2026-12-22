@@ -639,7 +639,7 @@ def _container_auto_guards(
     return guard, response
 
 
-def inspect_clip_container(
+def _inspect_clip_container_reflection(
     track_name: str | None = None,
     track_index: int | None = None,
     slot: int | None = None,
@@ -664,7 +664,7 @@ def inspect_clip_container(
     return _with_warnings(payload, res.get("warnings"))
 
 
-def edit_clip_container(
+def _edit_clip_container_reflection(
     track_name: str | None = None,
     track_index: int | None = None,
     slot: int | None = None,
@@ -801,3 +801,310 @@ def edit_clip_container(
         verification=verification,
     )
     return _with_warnings(payload, res.get("warnings"))
+
+
+# ---------------------------------------------------------------------------
+# Unified clip-container routing (public API where possible, 5.2 reflection
+# when timeline bounds / unselected Arrangement / full guards are required)
+# ---------------------------------------------------------------------------
+
+def _public_clip_raw(target_kind: str, query: dict) -> dict:
+    if target_kind == "arranger_selected":
+        return _bridge_call("GET", "/v1/arranger/clip", timeout=30)
+    return _bridge_call("GET", "/v1/clip/properties", query=query, timeout=30)
+
+
+def _normalize_public_clip(raw: dict) -> dict:
+    name = raw.get("name")
+    name = "" if name is None else str(name)
+    loop_start = raw.get("loopStart")
+    loop_length = raw.get("loopLength")
+    loop_end = None
+    if isinstance(loop_start, (int, float)) and isinstance(loop_length, (int, float)):
+        if math.isfinite(float(loop_start)) and math.isfinite(float(loop_length)):
+            loop_end = float(loop_start) + float(loop_length)
+    return {
+        "exists": bool(raw.get("exists", True)),
+        "clipClass": None,
+        "audio": None,
+        "name": name,
+        "sampleName": "",
+        "displayName": name,
+        "startBeat": None,
+        "endBeat": None,
+        "lengthBeats": None,
+        "playStartBeat": raw.get("playStart"),
+        "playStopBeat": raw.get("playStop"),
+        "loopStartBeat": loop_start,
+        "loopEndBeat": loop_end,
+        "loopLengthBeats": loop_length,
+        "loopEnabled": raw.get("loopEnabled"),
+    }
+
+
+def _public_clip_guard(clip: dict) -> dict:
+    guard: dict = {}
+    name = clip.get("name")
+    if name is not None:
+        guard["expected_clip_name"] = str(name)
+    return guard
+
+
+def _public_target_kind(target_kind: str) -> str:
+    return "arranger_cursor" if target_kind == "arranger_selected" else "launcher"
+
+
+def inspect_clip_container(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    slot: int | None = None,
+    clip_index: int | None = None,
+    arranger_selected: bool = False,
+) -> dict:
+    """Inspect a clip container, falling back to the public API if reflection is unavailable.
+
+    Unselected Arrangement clips always use 5.2 reflection. Launcher slots and
+    the selected Arrangement clip try reflection for full bounds and fall back to
+    the public-API endpoints when the SHA-gated 5.2 reflection layer is disabled.
+    """
+    query, target_kind, resolved_track, resolved_clip = _resolve_target(
+        track_name, track_index, slot, clip_index, arranger_selected
+    )
+    if target_kind == "arranger_clip":
+        return _inspect_clip_container_reflection(
+            track_name=track_name,
+            track_index=track_index,
+            slot=slot,
+            clip_index=clip_index,
+            arranger_selected=arranger_selected,
+        )
+    try:
+        return _inspect_clip_container_reflection(
+            track_name=track_name,
+            track_index=track_index,
+            slot=slot,
+            clip_index=clip_index,
+            arranger_selected=arranger_selected,
+        )
+    except BridgeError as error:
+        if (error.code or "") not in ("reflection_unavailable", "native_unavailable"):
+            raise
+        raw = _public_clip_raw(target_kind, query)
+        clip = _normalize_public_clip(raw)
+        payload = canonical_ok(
+            {
+                "target": _public_target_kind(target_kind),
+                "targetSelector": query,
+                "clipIndex": None,
+                "clipClass": None,
+                "clip": clip,
+                "guard": _public_clip_guard(clip),
+            }
+        )
+        return _with_warnings(payload, raw.get("warnings"))
+
+
+def _edit_clip_container_public(
+    query: dict,
+    target_kind: str,
+    *,
+    play_start_beat: float | None,
+    play_stop_beat: float | None,
+    loop_start_beat: float | None,
+    loop_length_beats: float | None,
+    loop_enabled: bool | None,
+    name: str | None,
+    expected_clip_name: str | None,
+    dry_run: bool,
+) -> dict:
+    fields: dict = {}
+    if play_start_beat is not None:
+        v = _finite_number(play_start_beat, "play_start_beat")
+        if v < 0.0:
+            raise BridgeError("play_start_beat must be >= 0", 400, "bad_request")
+        fields["playStart"] = v
+    if play_stop_beat is not None:
+        fields["playStop"] = _finite_number(play_stop_beat, "play_stop_beat", positive=True)
+    if loop_start_beat is not None:
+        v = _finite_number(loop_start_beat, "loop_start_beat")
+        if v < 0.0:
+            raise BridgeError("loop_start_beat must be >= 0", 400, "bad_request")
+        fields["loopStart"] = v
+    if loop_length_beats is not None:
+        fields["loopLength"] = _finite_number(
+            loop_length_beats, "loop_length_beats", positive=True
+        )
+    if loop_enabled is not None:
+        if not isinstance(loop_enabled, bool):
+            raise BridgeError("loop_enabled must be a boolean", 400, "bad_request")
+        fields["loopEnabled"] = loop_enabled
+    if name is not None:
+        if not isinstance(name, str):
+            raise BridgeError("name must be a string", 400, "bad_request")
+        fields["name"] = name
+    if not fields:
+        raise BridgeError(
+            "at least one clip-container field is required "
+            "(play_start_beat, play_stop_beat, loop_start_beat, loop_length_beats, "
+            "loop_enabled, name)",
+            400,
+            "bad_request",
+        )
+
+    before_raw = _public_clip_raw(target_kind, query)
+    before = _normalize_public_clip(before_raw)
+    if expected_clip_name is not None:
+        actual = str(before.get("name") or "")
+        if str(expected_clip_name) != actual:
+            raise BridgeError(
+                "Guarded write refused: the target clip changed or did not match the "
+                "expected guard. Re-inspect and retry with fresh guard values. "
+                f"expected_clip_name '{expected_clip_name}' does not match clip name '{actual}'",
+                409,
+                "precondition_failed",
+            )
+    target = _public_target_kind(target_kind)
+    if dry_run:
+        payload = canonical_ok(
+            {
+                "target": target,
+                "targetSelector": query,
+                "clipClass": None,
+                "apply": False,
+                "clipIndex": None,
+                "previousClipIndex": None,
+                "guard": _public_clip_guard(before),
+                "verified": False,
+                "undo": None,
+                "before": before,
+                "after": before,
+            },
+            verification="acknowledged",
+        )
+        return _with_warnings(payload, [])
+
+    if target_kind == "arranger_selected":
+        res = _bridge_call("POST", "/v1/arranger/clip", body=fields, timeout=30)
+    else:
+        body = dict(query)
+        body.update(fields)
+        res = _bridge_call("POST", "/v1/clip/properties", body=body, timeout=30)
+    after = _normalize_public_clip(res)
+    verified = bool(res.get("verified", False))
+    payload = canonical_ok(
+        {
+            "target": target,
+            "targetSelector": query,
+            "clipClass": None,
+            "apply": True,
+            "clipIndex": None,
+            "previousClipIndex": None,
+            "guard": _public_clip_guard(before),
+            "verified": verified,
+            "undo": None,
+            "before": before,
+            "after": after,
+        },
+        verification="verified" if verified else "acknowledged",
+    )
+    return _with_warnings(payload, res.get("warnings"))
+
+
+def edit_clip_container(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    slot: int | None = None,
+    clip_index: int | None = None,
+    arranger_selected: bool = False,
+    timeline_start_beat: float | None = None,
+    timeline_length_beats: float | None = None,
+    timeline_end_beat: float | None = None,
+    play_start_beat: float | None = None,
+    play_stop_beat: float | None = None,
+    loop_start_beat: float | None = None,
+    loop_length_beats: float | None = None,
+    loop_enabled: bool | None = None,
+    name: str | None = None,
+    allow_overlap: bool = False,
+    dry_run: bool = False,
+    label: str | None = None,
+    expected_clip_name: str | None = None,
+    expected_sample_name: str | None = None,
+    expected_start_beat: float | None = None,
+    expected_length_beats: float | None = None,
+    expected_bpm: float | None = None,
+    expected_mode: str | None = None,
+    expected_warp_points: int | None = None,
+    expected_event_count: int | None = None,
+) -> dict:
+    """Edit clip-container fields, routing to the public API or 5.2 reflection.
+
+    Launcher slots and the selected Arrangement clip use the public-API endpoints
+    (no SHA gate) when only play/loop/name fields are requested. Unselected
+    Arrangement clips, timeline move/resize fields, overlap override, and full
+    audio-event guards require the 5.2 reflection endpoint.
+    """
+    query, target_kind, resolved_track, resolved_clip = _resolve_target(
+        track_name, track_index, slot, clip_index, arranger_selected
+    )
+    other_guards = any(
+        v is not None
+        for v in (
+            expected_sample_name,
+            expected_start_beat,
+            expected_length_beats,
+            expected_bpm,
+            expected_mode,
+            expected_warp_points,
+            expected_event_count,
+        )
+    )
+    requires_reflection = (
+        target_kind == "arranger_clip"
+        or clip_index is not None
+        or timeline_start_beat is not None
+        or timeline_length_beats is not None
+        or timeline_end_beat is not None
+        or allow_overlap
+        or other_guards
+    )
+    if requires_reflection:
+        return _edit_clip_container_reflection(
+            track_name=track_name,
+            track_index=track_index,
+            slot=slot,
+            clip_index=clip_index,
+            arranger_selected=arranger_selected,
+            timeline_start_beat=timeline_start_beat,
+            timeline_length_beats=timeline_length_beats,
+            timeline_end_beat=timeline_end_beat,
+            play_start_beat=play_start_beat,
+            play_stop_beat=play_stop_beat,
+            loop_start_beat=loop_start_beat,
+            loop_length_beats=loop_length_beats,
+            loop_enabled=loop_enabled,
+            name=name,
+            allow_overlap=allow_overlap,
+            dry_run=dry_run,
+            label=label,
+            expected_clip_name=expected_clip_name,
+            expected_sample_name=expected_sample_name,
+            expected_start_beat=expected_start_beat,
+            expected_length_beats=expected_length_beats,
+            expected_bpm=expected_bpm,
+            expected_mode=expected_mode,
+            expected_warp_points=expected_warp_points,
+            expected_event_count=expected_event_count,
+        )
+    return _edit_clip_container_public(
+        query,
+        target_kind,
+        play_start_beat=play_start_beat,
+        play_stop_beat=play_stop_beat,
+        loop_start_beat=loop_start_beat,
+        loop_length_beats=loop_length_beats,
+        loop_enabled=loop_enabled,
+        name=name,
+        expected_clip_name=expected_clip_name,
+        dry_run=dry_run,
+    )

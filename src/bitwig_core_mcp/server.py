@@ -10,7 +10,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from . import __version__
 from .bridge import BridgeError, bridge_health as _bridge_health
-from . import audio_events, clip_properties, core
+from . import audio_events, core
 from .paths import PathResolutionError, list_project_audio_references as _list_project_audio_references
 
 mcp = FastMCP(
@@ -561,15 +561,17 @@ def set_device_param(
 
 
 @mcp.tool(
-    title="Inspect clip container (5.2 reflection)",
+    title="Inspect clip container",
     description=(
-        "Experimental Bitwig 5.2 only, SHA-256-gated reflection: read clip-container "
-        "bounds for a Launcher slot (track + slot), an unselected Arrangement clip "
-        "(track + clip_index), or the selected Arrangement clip (arranger_selected=true). "
+        "Inspect a clip container for a Launcher slot (track + slot), an unselected "
+        "Arrangement clip (track + clip_index), or the selected Arrangement clip "
+        "(arranger_selected=true). Unselected Arrangement clips use Bitwig 5.2 SHA-gated "
+        "reflection; Launcher and selected-Arrangement targets try reflection for full "
+        "bounds and fall back to the public Extension API if reflection is unavailable. "
         "Returns clipIndex, clipClass, name, sampleName, displayName, startBeat/endBeat/"
-        "lengthBeats (timeline bounds), playStartBeat/playStopBeat, loopStartBeat/"
-        "loopEndBeat/loopLengthBeats, loopEnabled, audio event summary, and a guard object "
-        "for edit_clip_container. Read-only."
+        "lengthBeats (timeline bounds; null on public fallback), playStartBeat/"
+        "playStopBeat, loopStartBeat/loopEndBeat/loopLengthBeats, loopEnabled, audio event "
+        "summary, and a guard object for edit_clip_container. Read-only."
     ),
 )
 def inspect_clip_container(
@@ -590,21 +592,24 @@ def inspect_clip_container(
 
 
 @mcp.tool(
-    title="Edit clip container (5.2 reflection)",
+    title="Edit clip container",
     description=(
-        "Experimental Bitwig 5.2 only, SHA-256-gated reflection: edit Arrangement/Launcher "
-        "clip-container fields in one Undo step. timeline_start_beat MOVES the Arrangement "
-        "clip on the timeline; timeline_length_beats / timeline_end_beat RESIZE it; "
-        "play_start_beat / play_stop_beat set the playback region (Bitwig ties playStop to "
-        "loopEnd while loopEnabled=true, surfaced as a warning); loop_start_beat / "
-        "loop_length_beats / loop_enabled set looping; name renames the clip. Audio-event "
-        "content_start_beat is separate (edit_audio_event_mix_and_fades). Moving/resizing "
-        "across a sibling clip on the same lane returns 409 clip_overlap unless "
-        "allow_overlap=true. Pass expected_* fields from list_arranger_clips or "
+        "Edit Arrangement/Launcher clip-container fields. Routes automatically: Launcher "
+        "and selected-Arrangement targets use the public Extension API when only play/loop/"
+        "name fields are requested (works across Bitwig upgrades), while unselected "
+        "Arrangement clips, timeline move/resize fields, overlap override, or full "
+        "audio-event guards use Bitwig 5.2 SHA-gated reflection (single Undo step). "
+        "timeline_start_beat MOVES the Arrangement clip on the timeline; "
+        "timeline_length_beats / timeline_end_beat RESIZE it; play_start_beat / "
+        "play_stop_beat set the playback region (Bitwig ignores playStop while "
+        "loopEnabled=true; the readback returns verified=false plus a warning); "
+        "loop_start_beat / loop_length_beats / loop_enabled set looping; name renames the "
+        "clip. Audio-event content_start_beat is separate (edit_audio_event_mix_and_fades). "
+        "Moving/resizing across a sibling clip on the same lane returns 409 clip_overlap "
+        "unless allow_overlap=true. Pass expected_* fields from list_arranger_clips or "
         "inspect_clip_container when targeting Arrangement clips. After a move that reorders "
         "the lane, clipIndex is refreshed in the response; re-list before chaining edits. "
-        "dry_run=true previews without writing. Native single-step Undo; verified readback "
-        "and top-level warnings."
+        "dry_run=true previews without writing. Verified readback and top-level warnings."
     ),
 )
 def edit_clip_container(
@@ -661,73 +666,6 @@ def edit_clip_container(
         expected_mode=expected_mode,
         expected_warp_points=expected_warp_points,
         expected_event_count=expected_event_count,
-    )
-
-
-@mcp.tool(
-    title="Get clip container properties (public API)",
-    description=(
-        "Read clip-container fields backed by Bitwig's public Extension API for a "
-        "Launcher slot (track + slot) or the currently selected Arrangement clip "
-        "(arranger_selected=true). Returns name, loopStart, loopLength, playStart, "
-        "playStop, loopEnabled. Read-only; may change track/clip selection and cursor "
-        "focus. Selected Arrangement clip selection is UI-driven. Use list_arranger_clips "
-        "for unselected Arrangement clips."
-    ),
-)
-def get_clip_properties(
-    track_name: str | None = None,
-    track_index: int | None = None,
-    slot: int | None = None,
-    arranger_selected: bool = False,
-) -> str:
-    return _canonical_tool(
-        clip_properties.get_clip_properties,
-        track_name=track_name,
-        track_index=track_index,
-        slot=slot,
-        arranger_selected=arranger_selected,
-    )
-
-
-@mcp.tool(
-    title="Set clip container properties (public API)",
-    description=(
-        "Set clip-container fields backed by Bitwig's public Extension API on a Launcher "
-        "slot (track + slot) or the currently selected Arrangement clip "
-        "(arranger_selected=true). Fields: loop_start, loop_length, play_start, play_stop "
-        "(beats), loop_enabled (bool), name (string). At least one field is required. "
-        "Does not move or resize an Arrangement clip on the timeline (public API has no "
-        "setter). Bitwig ignores play_stop writes while looping is enabled; the bridge "
-        "briefly disables looping when both are supplied and restores the requested state, "
-        "returning verified + warnings. Launcher writes are read back and verified; "
-        "selected Arrangement writes return acknowledged."
-    ),
-)
-def set_clip_properties(
-    track_name: str | None = None,
-    track_index: int | None = None,
-    slot: int | None = None,
-    arranger_selected: bool = False,
-    loop_start: float | None = None,
-    loop_length: float | None = None,
-    play_start: float | None = None,
-    play_stop: float | None = None,
-    loop_enabled: bool | None = None,
-    name: str | None = None,
-) -> str:
-    return _canonical_tool(
-        clip_properties.set_clip_properties,
-        track_name=track_name,
-        track_index=track_index,
-        slot=slot,
-        arranger_selected=arranger_selected,
-        loop_start=loop_start,
-        loop_length=loop_length,
-        play_start=play_start,
-        play_stop=play_stop,
-        loop_enabled=loop_enabled,
-        name=name,
     )
 
 

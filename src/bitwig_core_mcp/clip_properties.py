@@ -117,9 +117,9 @@ def set_clip_properties(
 
     ``play_start``/``play_stop`` are clip playback bounds in beats;
     ``loop_start``/``loop_length`` are clip loop bounds; ``loop_enabled`` toggles
-    looping. Bitwig ignores ``playStop`` writes while looping is enabled, so the
-    bridge briefly disables looping when a request sets both ``play_stop`` and
-    ``loop_enabled=true`` and restores the requested state in one read-back.
+    looping. Bitwig ignores ``playStop`` writes while looping is enabled; the
+    bridge reports that through read-back ``verified`` and ``warnings`` rather
+    than temporarily toggling loop state.
     """
     if arranger_selected and slot is not None:
         raise BridgeError(
