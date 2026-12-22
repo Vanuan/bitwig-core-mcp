@@ -8,10 +8,19 @@ from __future__ import annotations
 
 import math
 
-from .bridge import BridgeError, bridge_request, resolve_track
+from .bridge import BridgeError, DEFAULT_TRACK, bridge_request, resolve_track
 
 SPEC_VERSION = "bitwig-mcp-core/v0"
-CAPABILITY_TAGS = ["health", "session", "transport", "tracks", "clip-slots"]
+CAPABILITY_TAGS = [
+    "health",
+    "session",
+    "transport",
+    "tracks",
+    "scenes",
+    "clip-slots",
+    "clip-notes",
+    "devices",
+]
 
 
 def canonical_ok(data: dict, verification: str = "verified") -> dict:
@@ -222,3 +231,511 @@ def launch_clip(
             "action": res.get("action", "launchClip"),
         },
     }
+
+
+def _validate_slot(slot) -> int:
+    if isinstance(slot, bool) or not isinstance(slot, int) or slot < 0:
+        raise BridgeError("slot must be a non-negative integer", 400, "bad_request")
+    return int(slot)
+
+
+def _finite_number(value, name: str, *, positive: bool = False, non_negative: bool = False) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise BridgeError(f"{name} must be a finite number", 400, "bad_request")
+    v = float(value)
+    if not math.isfinite(v):
+        raise BridgeError(f"{name} must be a finite number", 400, "bad_request")
+    if positive and v <= 0.0:
+        raise BridgeError(f"{name} must be > 0", 400, "bad_request")
+    if non_negative and v < 0.0:
+        raise BridgeError(f"{name} must be >= 0", 400, "bad_request")
+    return v
+
+
+def _round_or_none(value, digits: int = 6):
+    try:
+        v = float(value)
+        return round(v, digits) if math.isfinite(v) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _resolve_interactive_track(
+    track_name: str | None,
+    track_index: int | None,
+    default_track: str | None = None,
+) -> dict | None:
+    """Resolve a track when a selector/default is present; None means bridge-selected track."""
+    wanted_default = default_track if default_track is not None else DEFAULT_TRACK
+    if track_name is not None or track_index is not None or wanted_default is not None:
+        track, _ = resolve_track(track_name, track_index, default_track=wanted_default)
+        return track
+    return None
+
+
+def launch_scene(
+    scene_index: int | None = None,
+    scene_name: str | None = None,
+) -> dict:
+    """Launch a scene by index or name (may start transport playback)."""
+    if scene_index is None and (scene_name is None or not str(scene_name).strip()):
+        raise BridgeError("scene_index or scene_name is required", 400, "bad_request")
+    body: dict = {}
+    if scene_index is not None:
+        if isinstance(scene_index, bool) or not isinstance(scene_index, int):
+            raise BridgeError("scene_index must be an integer", 400, "bad_request")
+        body["sceneIndex"] = int(scene_index)
+    if scene_name is not None:
+        if not isinstance(scene_name, str):
+            raise BridgeError("scene_name must be a string", 400, "bad_request")
+        if scene_name.strip():
+            body["sceneName"] = scene_name
+    res = bridge_request("POST", "/v1/scene", body=body, timeout=15)
+    transport_state = res.get("transport") or {}
+    return {
+        "ok": True,
+        "backend": "bitwig",
+        "verification": "verified" if transport_state else "acknowledged",
+        "data": {
+            "scene": {
+                "index": res.get("sceneIndex"),
+                "name": res.get("sceneName", ""),
+            },
+            "launched": bool(res.get("launched", True)),
+            "transport": transport_state,
+        },
+    }
+
+
+def read_clip(
+    slot: int,
+    track_name: str | None = None,
+    track_index: int | None = None,
+    include_notes: bool = True,
+    key_min: int | None = None,
+    key_max: int | None = None,
+    step_size: float = 0.0625,
+    default_track: str | None = None,
+) -> dict:
+    """Canonical read_clip wrapper (read-only Clip Launcher clip + MIDI notes)."""
+    slot_i = _validate_slot(slot)
+    step = _finite_number(step_size, "step_size", positive=True)
+    if key_min is not None:
+        if isinstance(key_min, bool) or not isinstance(key_min, int) or not (0 <= key_min <= 127):
+            raise BridgeError("key_min must be an integer 0..127", 400, "bad_request")
+    if key_max is not None:
+        if isinstance(key_max, bool) or not isinstance(key_max, int) or not (0 <= key_max <= 127):
+            raise BridgeError("key_max must be an integer 0..127", 400, "bad_request")
+    kmin = 0 if key_min is None else int(key_min)
+    kmax = 127 if key_max is None else int(key_max)
+    if kmax < kmin:
+        raise BridgeError("key_max must be >= key_min", 400, "bad_request")
+
+    track, _ = resolve_track(track_name, track_index, default_track=default_track)
+    query = {
+        "trackIndex": track["index"],
+        "slot": slot_i,
+        "stepSize": step,
+    }
+    if include_notes:
+        query["keyMin"] = kmin
+        query["keyMax"] = kmax
+    else:
+        query["keyMin"] = 0
+        query["keyMax"] = 0
+        query["steps"] = 1
+    info = bridge_request("GET", "/v1/clip/grid", query=query, timeout=25)
+    if not info.get("exists"):
+        return canonical_ok(
+            {
+                "track": {"index": track["index"], "name": track["name"]},
+                "slot": slot_i,
+                "occupied": False,
+                "contentType": "unknown",
+                "clip": None,
+                "notes": [],
+            }
+        )
+
+    track_type = str(track.get("type", "")).lower()
+    note_count = int(info.get("noteCount", len(info.get("notes", []))) or 0)
+    if "audio" in track_type and "instrument" not in track_type:
+        content_type = "audio"
+    elif note_count > 0 or "instrument" in track_type or "drum" in track_type:
+        content_type = "notes"
+    else:
+        content_type = "unknown"
+
+    notes = []
+    if include_notes and content_type != "audio":
+        for n in info.get("notes", []):
+            vel_raw = float(n.get("velocity", 0.8) or 0.0)
+            if vel_raw <= 1.0:
+                vel_int = int(round(vel_raw * 127.0))
+            else:
+                vel_int = int(round(vel_raw))
+            vel_int = max(1, min(127, vel_int))
+            dur = float(n.get("duration", step) or 0.0)
+            if dur <= 0.0:
+                dur = step
+            try:
+                x = int(n.get("x", 0))
+            except (TypeError, ValueError):
+                x = 0
+            try:
+                pitch = int(n.get("y", n.get("pitch", 0)))
+            except (TypeError, ValueError):
+                pitch = 0
+            notes.append(
+                {
+                    "pitch": max(0, min(127, pitch)),
+                    "startBeats": round(x * step, 6),
+                    "durationBeats": round(dur, 6),
+                    "velocity": vel_int,
+                    "channel": max(0, min(15, int(n.get("channel", 0) or 0))),
+                }
+            )
+
+    clip = {
+        "name": info.get("name", "") or "",
+        "loopLengthBeats": _round_or_none(info.get("loopLength")),
+        "loopStartBeats": _round_or_none(info.get("loopStart")),
+        "playStartBeats": _round_or_none(info.get("playStart")),
+        "playStopBeats": _round_or_none(info.get("playStop")),
+        "loopEnabled": bool(info.get("loopEnabled", False)),
+    }
+    return canonical_ok(
+        {
+            "track": {"index": track["index"], "name": track["name"]},
+            "slot": slot_i,
+            "occupied": True,
+            "contentType": content_type,
+            "clip": clip,
+            "notes": notes,
+        }
+    )
+
+
+def write_clip(
+    slot: int,
+    notes: list[dict],
+    track_name: str | None = None,
+    track_index: int | None = None,
+    overwrite: bool = False,
+    mode: str = "replace",
+    name: str | None = None,
+    length_beats: float | None = None,
+    default_track: str | None = None,
+) -> dict:
+    """Canonical write_clip wrapper. Validates the full batch before mutation."""
+    slot_i = _validate_slot(slot)
+    if overwrite is None:
+        overwrite = False
+    if not isinstance(overwrite, bool):
+        raise BridgeError("overwrite must be a boolean", 400, "bad_request")
+    mode_l = (mode or "replace").lower()
+    if mode_l not in ("replace", "merge"):
+        raise BridgeError('mode must be "replace" or "merge"', 400, "bad_request")
+    if name is not None and not isinstance(name, str):
+        raise BridgeError("name must be a string", 400, "bad_request")
+    length_val = None
+    if length_beats is not None:
+        length_val = _finite_number(length_beats, "length_beats", positive=True)
+    if not isinstance(notes, list) or not notes:
+        raise BridgeError("notes must be a non-empty array", 400, "bad_request")
+
+    track, session = resolve_track(track_name, track_index, default_track=default_track)
+    parsed: list[dict] = []
+    seen: set[tuple[int, int, float]] = set()
+    max_end = 0.0
+    for i, raw in enumerate(notes):
+        if not isinstance(raw, dict):
+            raise BridgeError(f"notes[{i}] must be an object", 400, "bad_request")
+        pitch = raw.get("pitch")
+        if isinstance(pitch, bool) or not isinstance(pitch, int) or not (0 <= pitch <= 127):
+            raise BridgeError(f"notes[{i}].pitch must be an integer 0..127", 400, "bad_request")
+        start = raw.get("startBeats", raw.get("start_beats"))
+        start_v = _finite_number(start, f"notes[{i}].startBeats", non_negative=True)
+        dur = raw.get("durationBeats", raw.get("duration_beats"))
+        dur_v = _finite_number(dur, f"notes[{i}].durationBeats", positive=True)
+        vel = raw.get("velocity")
+        if isinstance(vel, bool) or not isinstance(vel, (int, float)):
+            raise BridgeError(f"notes[{i}].velocity must be 1..127 or normalized 0..1", 400, "bad_request")
+        if isinstance(vel, int):
+            if not (1 <= vel <= 127):
+                raise BridgeError(f"notes[{i}].velocity must be 1..127", 400, "bad_request")
+            vel_norm = vel / 127.0
+        else:
+            vel_f = float(vel)
+            if not math.isfinite(vel_f):
+                raise BridgeError(f"notes[{i}].velocity must be finite", 400, "bad_request")
+            if 0.0 < vel_f <= 1.0:
+                vel_norm = vel_f
+            elif 1.0 < vel_f <= 127.0 and vel_f.is_integer():
+                vel_norm = vel_f / 127.0
+            else:
+                raise BridgeError(
+                    f"notes[{i}].velocity must be an integer 1..127 or normalized float in (0, 1]",
+                    400,
+                    "bad_request",
+                )
+        vel_norm = max(1.0 / 127.0, min(1.0, vel_norm))
+        channel = raw.get("channel", 0)
+        if isinstance(channel, bool) or not isinstance(channel, int) or not (0 <= channel <= 15):
+            raise BridgeError(f"notes[{i}].channel must be an integer 0..15", 400, "bad_request")
+        key = (int(channel), int(pitch), round(start_v, 9))
+        if key in seen:
+            raise BridgeError(
+                f"notes[{i}] duplicates another note at the same pitch/start/channel",
+                400,
+                "bad_request",
+            )
+        seen.add(key)
+        max_end = max(max_end, start_v + dur_v)
+
+        extra: dict = {}
+        if raw.get("chance") is not None:
+            chance = _finite_number(raw.get("chance"), f"notes[{i}].chance", non_negative=True)
+            if chance > 1.0:
+                raise BridgeError(f"notes[{i}].chance must be 0..1", 400, "bad_request")
+            extra["chance"] = chance
+        if "muted" in raw and raw.get("muted") is not None:
+            if not isinstance(raw.get("muted"), bool):
+                raise BridgeError(f"notes[{i}].muted must be a boolean", 400, "bad_request")
+            extra["muted"] = raw.get("muted")
+        repeat = raw.get("repeatCount", raw.get("repeat"))
+        if repeat is not None:
+            if isinstance(repeat, bool) or not isinstance(repeat, int) or repeat < 0:
+                raise BridgeError(f"notes[{i}].repeatCount must be an integer >= 0", 400, "bad_request")
+            extra["repeatCount"] = repeat
+        rec_len = raw.get("recurrenceLength")
+        rec_mask = raw.get("recurrenceMask")
+        if rec_len is not None or rec_mask is not None:
+            if rec_len is None or rec_mask is None:
+                raise BridgeError(
+                    f"notes[{i}] must provide both recurrenceLength and recurrenceMask",
+                    400,
+                    "bad_request",
+                )
+            if isinstance(rec_len, bool) or not isinstance(rec_len, int) or rec_len < 0:
+                raise BridgeError(f"notes[{i}].recurrenceLength must be an integer >= 0", 400, "bad_request")
+            if isinstance(rec_mask, bool) or not isinstance(rec_mask, int):
+                raise BridgeError(f"notes[{i}].recurrenceMask must be an integer", 400, "bad_request")
+            extra["recurrenceLength"] = rec_len
+            extra["recurrenceMask"] = rec_mask
+        if raw.get("occurrence") is not None:
+            if not isinstance(raw.get("occurrence"), str):
+                raise BridgeError(f"notes[{i}].occurrence must be a string", 400, "bad_request")
+            extra["occurrence"] = raw.get("occurrence")
+
+        parsed.append(
+            {
+                "pitch": int(pitch),
+                "startBeats": start_v,
+                "durationBeats": dur_v,
+                "velocity": vel_norm,
+                "channel": int(channel),
+                "extra": extra,
+            }
+        )
+
+    probe = bridge_request(
+        "GET",
+        "/v1/clip/grid",
+        query={
+            "trackIndex": track["index"],
+            "slot": slot_i,
+            "stepSize": 0.25,
+            "steps": 1,
+            "keyMin": 0,
+            "keyMax": 0,
+        },
+        timeout=20,
+    )
+    existed = bool(probe.get("exists"))
+    if existed and not overwrite:
+        nm = f' "{probe.get("name")}"' if probe.get("name") else ""
+        raise BridgeError(
+            f'Slot {slot_i} on "{track["name"]}" already contains a clip{nm}; '
+            "set overwrite=true to replace or merge into it.",
+            409,
+            "slot_occupied",
+        )
+
+    if length_val is not None:
+        length = length_val
+    elif existed and probe.get("loopLength") and float(probe.get("loopLength")) > 0:
+        length = max(float(probe.get("loopLength")), math.ceil(max_end) if max_end > 0 else 0.0)
+    else:
+        length = max(4.0, math.ceil(max_end)) if max_end > 0 else 4.0
+
+    # Preserve micro-timing at 1/256-beat; widen the grid only if the clip exceeds 16000 steps.
+    base_step = 1.0 / 256.0
+    step = max(base_step, max(length, max_end) / 16000.0)
+    bridge_notes = []
+    for i, n in enumerate(parsed):
+        x = int(round(n["startBeats"] / step))
+        if x < 0 or x >= 16384:
+            raise BridgeError(f"notes[{i}].startBeats is outside the bridge step grid", 400, "bad_request")
+        bn = {
+            "x": x,
+            "y": n["pitch"],
+            "velocity": n["velocity"],
+            "duration": n["durationBeats"],
+            "channel": n["channel"],
+        }
+        bn.update(n["extra"])
+        bridge_notes.append(bn)
+
+    body = {
+        "trackIndex": track["index"],
+        "slot": slot_i,
+        "overwrite": overwrite,
+        "mode": mode_l,
+        "stepSize": step,
+        "lengthBeats": max(1, int(math.ceil(length))),
+        "notes": bridge_notes,
+    }
+    if name:
+        body["name"] = name
+    res = bridge_request("POST", "/v1/clip/grid", body=body, timeout=30)
+    clip_raw = res.get("clip") or {}
+    clip = {
+        "name": clip_raw.get("name", "") or "",
+        "loopLengthBeats": _round_or_none(clip_raw.get("loopLength")),
+        "loopStartBeats": _round_or_none(clip_raw.get("loopStart")),
+        "playStartBeats": _round_or_none(clip_raw.get("playStart")),
+        "playStopBeats": _round_or_none(clip_raw.get("playStop")),
+        "loopEnabled": bool(clip_raw.get("loopEnabled", False)),
+    }
+    verification = "verified" if res.get("writeVerified") else "acknowledged"
+    return canonical_ok(
+        {
+            "track": {"index": track["index"], "name": track["name"]},
+            "slot": slot_i,
+            "mode": mode_l,
+            "noteCount": len(parsed),
+            "clip": clip,
+        },
+        verification=verification,
+    )
+
+
+def list_devices(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    include_parameters: bool = False,
+    default_track: str | None = None,
+) -> dict:
+    """List devices on a track (or the selected track). Bounded to 8 devices per track."""
+    track = _resolve_interactive_track(track_name, track_index, default_track=default_track)
+    query: dict = {}
+    if track is not None:
+        query["trackIndex"] = track["index"]
+    if include_parameters:
+        query["includeParameters"] = "true"
+    res = bridge_request("GET", "/v1/devices", query=query, timeout=35)
+    track_name_out = res.get("trackName", "")
+    track_index_out = res.get("trackIndex")
+    devices = []
+    for d in res.get("devices", []):
+        entry = {
+            "index": d.get("index"),
+            "name": d.get("name", ""),
+            "type": d.get("type", ""),
+            "category": d.get("category", ""),
+            "enabled": bool(d.get("enabled", False)),
+            "bypassed": bool(d.get("bypassed", True)),
+            "hasDrumPads": bool(d.get("hasDrumPads", False)),
+        }
+        if include_parameters:
+            params = []
+            for p in d.get("parameters", []):
+                pe = {
+                    "index": p.get("index"),
+                    "name": p.get("name", ""),
+                    "value": _round_or_none(p.get("value")),
+                    "displayed": p.get("displayed", ""),
+                }
+                if p.get("pageIndex") is not None:
+                    pe["pageIndex"] = p.get("pageIndex")
+                params.append(pe)
+            entry["parameters"] = params
+        devices.append(entry)
+    return canonical_ok(
+        {
+            "track": {"index": track_index_out, "name": track_name_out},
+            "count": len(devices),
+            "devices": devices,
+        }
+    )
+
+
+def set_device_param(
+    value: float,
+    track_name: str | None = None,
+    track_index: int | None = None,
+    device_index: int | None = None,
+    device_name: str | None = None,
+    param_index: int | None = None,
+    param_name: str | None = None,
+    page_index: int | None = None,
+    expected_current: float | None = None,
+    default_track: str | None = None,
+) -> dict:
+    """Set one normalized device remote-control parameter after resolving all targets."""
+    value_f = _finite_number(value, "value")
+    if not (0.0 <= value_f <= 1.0):
+        raise BridgeError("value must be a normalized number 0..1", 400, "bad_request")
+    expected_f = None
+    if expected_current is not None:
+        expected_f = _finite_number(expected_current, "expected_current")
+        if not (0.0 <= expected_f <= 1.0):
+            raise BridgeError("expected_current must be a normalized number 0..1", 400, "bad_request")
+    if device_index is not None:
+        if isinstance(device_index, bool) or not isinstance(device_index, int) or device_index < 0:
+            raise BridgeError("device_index must be a non-negative integer", 400, "bad_request")
+    if param_index is not None:
+        if isinstance(param_index, bool) or not isinstance(param_index, int) or param_index < 0:
+            raise BridgeError("param_index must be a non-negative integer", 400, "bad_request")
+    if page_index is not None:
+        if isinstance(page_index, bool) or not isinstance(page_index, int) or page_index < 0:
+            raise BridgeError("page_index must be a non-negative integer", 400, "bad_request")
+    if param_index is None and (param_name is None or not str(param_name).strip()):
+        raise BridgeError("param_index or param_name is required", 400, "bad_request")
+    if device_name is not None and not isinstance(device_name, str):
+        raise BridgeError("device_name must be a string", 400, "bad_request")
+    if param_name is not None and not isinstance(param_name, str):
+        raise BridgeError("param_name must be a string", 400, "bad_request")
+
+    track = _resolve_interactive_track(track_name, track_index, default_track=default_track)
+    body: dict = {"value": value_f}
+    if track is not None:
+        body["trackIndex"] = track["index"]
+    if device_index is not None:
+        body["deviceIndex"] = int(device_index)
+    if device_name is not None and device_name.strip():
+        body["deviceName"] = device_name
+    if param_index is not None:
+        body["paramIndex"] = int(param_index)
+    if param_name is not None and param_name.strip():
+        body["paramName"] = param_name
+    if page_index is not None:
+        body["pageIndex"] = int(page_index)
+    if expected_f is not None:
+        body["expectedCurrent"] = expected_f
+    res = bridge_request("POST", "/v1/device/param", body=body, timeout=30)
+    verification = "verified" if res.get("verified") else "acknowledged"
+    out = {
+        "track": {"index": res.get("trackIndex"), "name": res.get("trackName", "")},
+        "device": {"index": res.get("deviceIndex"), "name": res.get("deviceName", "")},
+        "param": {
+            "index": res.get("paramIndex"),
+            "name": res.get("paramName", ""),
+        },
+        "value": _round_or_none(res.get("value")),
+        "displayed": res.get("displayed", ""),
+    }
+    if res.get("pageIndex") is not None:
+        out["param"]["pageIndex"] = res.get("pageIndex")
+    return canonical_ok(out, verification=verification)

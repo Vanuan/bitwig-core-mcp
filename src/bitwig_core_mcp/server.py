@@ -18,10 +18,13 @@ mcp = FastMCP(
         "Core MCP server for Bitwig Studio 5.2 over the local DrumsMCP bridge "
         "(default http://127.0.0.1:8182). Exposes the generic bitwig-mcp-core/v0 tool "
         "subset: capabilities, server_status, get_session, transport, list_tracks, "
-        "list_scenes, launch_clip, and the raw bridge_health diagnostic. Drum Machine "
+        "list_scenes, launch_clip, launch_scene, read_clip, write_clip, list_devices, "
+        "set_device_param, and the raw bridge_health diagnostic. Drum Machine "
         "kit/grid operations live in the drum-mcp server; audio DSP and vocal alignment "
         "live in dedicated DSP servers. Multiple controllers share selection, focus, "
-        "undo history, and transport. Launching a clip may start playback."
+        "undo history, and transport. Launching a clip or scene may start playback. "
+        "Device-scoped reads/writes may change selected track/device/remote-control page "
+        "focus; clip grid writes are not in Bitwig's Undo stack."
     ),
     log_level="WARNING",
 )
@@ -53,7 +56,8 @@ def _canonical_tool(fn, *args, **kwargs) -> str:
     title="Spec capabilities",
     description=(
         "Advertise the implemented bitwig-mcp-core/v0 capabilities. This core server "
-        "implements the generic subset: health, session, transport, tracks, clip-slots."
+        "implements the generic subset: health, session, transport, tracks, scenes, "
+        "clip-slots, clip-notes, devices."
     ),
 )
 def capabilities() -> str:
@@ -122,8 +126,7 @@ def list_tracks() -> str:
     title="List scenes (canonical)",
     description=(
         "Structured bitwig-mcp-core/v0 scene list: index, name, whether the scene has any "
-        "occupied clip slots, and occupied track count. Read-only: launch_scene is not "
-        "exposed by the frozen v1 bridge."
+        "occupied clip slots, and occupied track count."
     ),
 )
 def list_scenes() -> str:
@@ -147,6 +150,154 @@ def launch_clip(
         slot=slot,
         track_name=track_name,
         track_index=track_index,
+    )
+
+
+@mcp.tool(
+    title="Launch scene (canonical)",
+    description=(
+        "Launch a scene by scene_index or scene_name. If both are supplied they must "
+        "resolve to the same scene. Launching a scene may start transport playback and "
+        "affects every track in the scene; empty scenes are valid. Returns the resolved "
+        "scene and settled transport state."
+    ),
+)
+def launch_scene(
+    scene_index: int | None = None,
+    scene_name: str | None = None,
+) -> str:
+    return _canonical_tool(
+        core.launch_scene,
+        scene_index=scene_index,
+        scene_name=scene_name,
+    )
+
+
+@mcp.tool(
+    title="Read clip notes (canonical)",
+    description=(
+        "Read a Clip Launcher slot's metadata and MIDI notes. Read-only; may change "
+        "track/clip selection and cursor focus. Empty slots return occupied=false, "
+        "contentType='unknown', clip=null, notes=[]. Note starts are read on a "
+        "step_size grid (default 0.0625 beats; max 1024 scanned steps) and returned in "
+        "quarter-note beats. Audio clips return metadata with notes=[]."
+    ),
+)
+def read_clip(
+    slot: int,
+    track_name: str | None = None,
+    track_index: int | None = None,
+    include_notes: bool = True,
+    key_min: int | None = None,
+    key_max: int | None = None,
+    step_size: float = 0.0625,
+) -> str:
+    return _canonical_tool(
+        core.read_clip,
+        slot=slot,
+        track_name=track_name,
+        track_index=track_index,
+        include_notes=include_notes,
+        key_min=key_min,
+        key_max=key_max,
+        step_size=step_size,
+    )
+
+
+@mcp.tool(
+    title="Write clip notes (canonical)",
+    description=(
+        "Write MIDI notes into a Clip Launcher slot, creating the clip if empty. Provides "
+        "notes (pitch 0..127, startBeats>=0, durationBeats>0, velocity 1..127 or normalized "
+        "0..1, optional channel 0..15). overwrite defaults to false: an occupied slot returns "
+        "slot_occupied without mutation. mode replace clears existing notes; merge adds notes "
+        "to the existing clip. Validates the full batch before writing; duplicate "
+        "pitch/start/channel notes are rejected. noteCount is notes written in this call. "
+        "Starts are quantized to a fine bridge step grid (1/256 beat when the clip fits); "
+        "grid writes are NOT in Bitwig's Undo stack."
+    ),
+)
+def write_clip(
+    slot: int,
+    notes: list[dict],
+    track_name: str | None = None,
+    track_index: int | None = None,
+    overwrite: bool = False,
+    mode: Literal["replace", "merge"] = "replace",
+    name: str | None = None,
+    length_beats: float | None = None,
+) -> str:
+    return _canonical_tool(
+        core.write_clip,
+        slot=slot,
+        notes=notes,
+        track_name=track_name,
+        track_index=track_index,
+        overwrite=overwrite,
+        mode=mode,
+        name=name,
+        length_beats=length_beats,
+    )
+
+
+@mcp.tool(
+    title="List devices (canonical)",
+    description=(
+        "List devices on a resolved track, or on the selected track when no selector is "
+        "given (no selected track -> precondition_failed). Bounded to the first 8 devices "
+        "per track and the bridge's 64-track bank. include_parameters reads the active "
+        "remote-control page (up to 8 params) and may change selected track/device/page "
+        "focus; otherwise read-only."
+    ),
+)
+def list_devices(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    include_parameters: bool = False,
+) -> str:
+    return _canonical_tool(
+        core.list_devices,
+        track_name=track_name,
+        track_index=track_index,
+        include_parameters=include_parameters,
+    )
+
+
+@mcp.tool(
+    title="Set device parameter (canonical)",
+    description=(
+        "Set one device parameter by normalized value 0..1. Resolves track (or selected "
+        "track), device by device_index/device_name (omitted -> first instrument/device "
+        "on the resolved track; precondition_failed when absent), and parameter by "
+        "param_index/param_name on the active remote-control page (optional page_index). "
+        "All targets and value/expected_current are validated before writing. "
+        "expected_current mismatch -> precondition_failed with no write (tolerance 1e-4). "
+        "May change selected track/device/page focus; returns observed value and "
+        "verification=verified when read back, otherwise acknowledged."
+    ),
+)
+def set_device_param(
+    value: float,
+    track_name: str | None = None,
+    track_index: int | None = None,
+    device_index: int | None = None,
+    device_name: str | None = None,
+    param_index: int | None = None,
+    param_name: str | None = None,
+    page_index: int | None = None,
+    expected_current: float | None = None,
+) -> str:
+    return _canonical_tool(
+        core.set_device_param,
+        value=value,
+        track_name=track_name,
+        track_index=track_index,
+        device_index=device_index,
+        device_name=device_name,
+        param_index=param_index,
+        param_name=param_name,
+        page_index=page_index,
+        expected_current=expected_current,
     )
 
 

@@ -19,10 +19,15 @@ from .core import (
     format_session,
     get_session,
     launch_clip,
+    launch_scene,
+    list_devices,
     list_scenes,
     list_tracks,
+    read_clip,
     server_status,
+    set_device_param,
     transport,
+    write_clip,
 )
 
 __version__ = "1.0.0"
@@ -40,10 +45,15 @@ __all__ = [
     "format_session",
     "get_session",
     "launch_clip",
+    "launch_scene",
+    "list_devices",
     "list_scenes",
     "list_tracks",
     "project_tempo",
+    "read_clip",
     "resolve_track",
     "server_status",
+    "set_device_param",
     "transport",
+    "write_clip",
 ]
