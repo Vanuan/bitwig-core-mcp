@@ -1,0 +1,20 @@
+[project]
+name = "bitwig-core-mcp"
+version = "1.0.0"
+description = "Core Python MCP server and reusable client for Bitwig Studio (bitwig-mcp-core/v0)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "mcp>=1.30,<2",
+  "httpx>=0.29,<0.30",
+  "pydantic>=2.14,<3",
+]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.uv]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
