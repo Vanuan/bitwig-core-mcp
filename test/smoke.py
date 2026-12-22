@@ -118,6 +118,10 @@ async def run():
                     "inspect_audio_events",
                     "set_audio_stretch_and_tempo",
                     "edit_audio_event_mix_and_fades",
+                    "inspect_clip_container",
+                    "edit_clip_container",
+                    "get_clip_properties",
+                    "set_clip_properties",
                     "transport",
                 ]
             )
@@ -262,6 +266,53 @@ async def run():
                 txt[:500],
             )
             if first_audio is not None:
+                res, txt = await call(
+                    "inspect_clip_container",
+                    {
+                        "track_index": first_audio["trackIndex"],
+                        "clip_index": first_audio["clipIndex"],
+                    },
+                )
+                data = json.loads(txt) if txt.startswith("{") else {}
+                cdata = data.get("data", {}) if isinstance(data, dict) else {}
+                clip = cdata.get("clip") or {}
+                check(
+                    "inspect_clip_container",
+                    (not res.isError)
+                    and data.get("ok") is True
+                    and isinstance(clip.get("startBeat"), (int, float))
+                    and isinstance(clip.get("lengthBeats"), (int, float))
+                    and "playStartBeat" in clip
+                    and "loopStartBeat" in clip
+                    and "loopLengthBeats" in clip
+                    and "loopEnabled" in clip
+                    and isinstance(cdata.get("guard"), dict),
+                    txt[:500],
+                )
+
+                res, txt = await call(
+                    "edit_clip_container",
+                    {
+                        "track_index": first_audio["trackIndex"],
+                        "clip_index": first_audio["clipIndex"],
+                        "dry_run": True,
+                        "timeline_start_beat": float(first_audio["startBeat"]) + 1.0,
+                        **(first_audio.get("guard") or {}),
+                    },
+                )
+                data = json.loads(txt) if txt.startswith("{") else {}
+                cdata = data.get("data", {}) if isinstance(data, dict) else {}
+                check(
+                    "edit_clip_container dry_run (guarded, read-only)",
+                    (not res.isError)
+                    and data.get("ok") is True
+                    and cdata.get("apply") is False
+                    and isinstance(cdata.get("before"), dict)
+                    and isinstance(cdata.get("guard"), dict)
+                    and isinstance(data.get("warnings"), list),
+                    txt[:500],
+                )
+
                 res, txt = await call(
                     "inspect_audio_events",
                     {
@@ -529,8 +580,72 @@ async def run():
                     res.isError is True and "bad_request" in txt,
                     txt[:300],
                 )
+                res, txt = await call(
+                    "get_clip_properties", {"track_name": TRACK, "slot": SLOT}
+                )
+                data = json.loads(txt) if txt.startswith("{") else {}
+                clip = data.get("data", {}).get("clip", {}) if isinstance(data, dict) else {}
+                check(
+                    "get_clip_properties launcher",
+                    (not res.isError)
+                    and data.get("ok") is True
+                    and clip.get("exists") is True
+                    and clip.get("name") == "Core Smoke Clip"
+                    and clip.get("loopLength") is not None
+                    and clip.get("loopEnabled") is not None,
+                    txt[:500],
+                )
+                res, txt = await call(
+                    "set_clip_properties",
+                    {
+                        "track_name": TRACK,
+                        "slot": SLOT,
+                        "loop_start": 0.5,
+                        "loop_length": 3.0,
+                        "play_start": 0.25,
+                        "play_stop": 2.75,
+                        "loop_enabled": True,
+                        "name": "Core Smoke Clip 2",
+                    },
+                )
+                data = json.loads(txt) if txt.startswith("{") else {}
+                pdata = data.get("data", {}) if isinstance(data, dict) else {}
+                clip = pdata.get("clip", {})
+                check(
+                    "set_clip_properties launcher",
+                    (not res.isError)
+                    and data.get("ok") is True
+                    and data.get("verification") == "verified"
+                    and pdata.get("verified") is True
+                    and abs(clip.get("loopStart", -1) - 0.5) < 1e-3
+                    and abs(clip.get("loopLength", -1) - 3.0) < 1e-3
+                    and abs(clip.get("playStart", -1) - 0.25) < 1e-3
+                    and abs(clip.get("playStop", -1) - 2.75) < 1e-3
+                    and clip.get("loopEnabled") is True
+                    and clip.get("name") == "Core Smoke Clip 2"
+                    and data.get("warnings") == [],
+                    txt[:500],
+                )
+                res, txt = await call("get_clip_properties", {})
+                check(
+                    "get_clip_properties requires target",
+                    res.isError is True and "slot or arranger_selected" in txt,
+                    txt[:300],
+                )
             finally:
                 cleanup_slot(0, SLOT)
+
+            res, txt = await call("get_clip_properties", {"arranger_selected": True})
+            data = json.loads(txt) if txt.startswith("{") else {}
+            clip = data.get("data", {}).get("clip", {}) if isinstance(data, dict) else {}
+            check(
+                "get_clip_properties arranger_selected (read-only)",
+                (not res.isError)
+                and data.get("ok") is True
+                and "exists" in clip
+                and "loopLength" in clip,
+                txt[:400],
+            )
 
             # ---------------- list_devices / set_device_param ----------------
             res, txt = await call("list_devices", {"track_index": 0})

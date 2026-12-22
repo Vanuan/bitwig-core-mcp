@@ -95,6 +95,15 @@ def _translate_error(error: BridgeError) -> BridgeError:
             error.status,
             code,
         )
+    if code == "clip_overlap":
+        return BridgeError(
+            "Moving or resizing the clip would overlap a sibling clip on the same "
+            "Arrangement lane. Re-list the lane and choose non-overlapping bounds, or "
+            "pass allow_overlap=true only if the overlap is intended. "
+            f"{error}",
+            error.status,
+            code,
+        )
     return error
 
 
@@ -286,8 +295,12 @@ def list_arranger_clips(
                 "startBeat": clip.get("startBeat"),
                 "endBeat": clip.get("endBeat"),
                 "lengthBeats": clip.get("lengthBeats"),
+                "playStartBeat": clip.get("playStartBeat"),
+                "playStopBeat": clip.get("playStopBeat"),
                 "loopStartBeat": clip.get("loopStartBeat"),
                 "loopEndBeat": clip.get("loopEndBeat"),
+                "loopLengthBeats": clip.get("loopLengthBeats"),
+                "loopEnabled": clip.get("loopEnabled"),
                 "guard": _guard_from_clip(clip),
             }
             if clip.get("audio"):
@@ -564,6 +577,226 @@ def edit_audio_event_mix_and_fades(
             "undo": res.get("undo"),
             "before": res.get("before", []),
             "after": res.get("after", []),
+        },
+        verification=verification,
+    )
+    return _with_warnings(payload, res.get("warnings"))
+
+
+# ---------------------------------------------------------------------------
+# 5.2 clip-container reflection (timeline bounds, loop/play region, name)
+# ---------------------------------------------------------------------------
+
+def _container_guard(clip: dict) -> dict:
+    guard: dict = {}
+    name = clip.get("name")
+    if name is not None:
+        guard["expected_clip_name"] = str(name)
+    sample_name = clip.get("sampleName")
+    if sample_name:
+        guard["expected_sample_name"] = str(sample_name)
+    for key, guard_key in (
+        ("startBeat", "expected_start_beat"),
+        ("lengthBeats", "expected_length_beats"),
+        ("tempo", "expected_bpm"),
+    ):
+        value = clip.get(key)
+        if isinstance(value, (int, float)) and math.isfinite(float(value)):
+            guard[guard_key] = float(value)
+    mode = clip.get("mode")
+    if mode:
+        guard["expected_mode"] = str(mode)
+    warp_points = clip.get("warpPoints")
+    if isinstance(warp_points, int) and warp_points >= 0:
+        guard["expected_warp_points"] = warp_points
+    event_count = clip.get("eventCount")
+    if isinstance(event_count, int) and event_count >= 0:
+        guard["expected_event_count"] = event_count
+    return guard
+
+
+def _container_auto_guards(
+    query: dict, target_kind: str, track_index: int | None, clip_index: int | None
+) -> tuple[dict, dict]:
+    response = _bridge_call("GET", "/v1/5.2/clip/container", query=query, timeout=30)
+    clip = response.get("clip") or {}
+    guard = _container_guard(clip)
+    if target_kind == "arranger_clip" and track_index is not None and clip_index is not None:
+        # Prefer the full listing guard (sample/tempo/event fields) when available.
+        try:
+            listing = _bridge_call(
+                "GET", "/v1/5.2/arranger/clips", query={"trackIndex": track_index}, timeout=30
+            )
+            for track in listing.get("tracks", []):
+                for item in track.get("clips", []):
+                    if item.get("clipIndex") != clip_index:
+                        continue
+                    for key, value in _guard_from_clip(item).items():
+                        guard.setdefault(key, value)
+                    break
+        except BridgeError:
+            pass
+    return guard, response
+
+
+def inspect_clip_container(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    slot: int | None = None,
+    clip_index: int | None = None,
+    arranger_selected: bool = False,
+) -> dict:
+    """Read the 5.2 reflection clip-container for a Launcher slot or Arrangement clip."""
+    query, target_kind, resolved_track, resolved_clip = _resolve_target(
+        track_name, track_index, slot, clip_index, arranger_selected
+    )
+    guard, res = _container_auto_guards(query, target_kind, resolved_track, resolved_clip)
+    payload = canonical_ok(
+        {
+            "target": res.get("target"),
+            "targetSelector": query,
+            "clipIndex": res.get("clipIndex"),
+            "clipClass": res.get("clipClass"),
+            "clip": res.get("clip"),
+            "guard": guard,
+        }
+    )
+    return _with_warnings(payload, res.get("warnings"))
+
+
+def edit_clip_container(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    slot: int | None = None,
+    clip_index: int | None = None,
+    arranger_selected: bool = False,
+    timeline_start_beat: float | None = None,
+    timeline_length_beats: float | None = None,
+    timeline_end_beat: float | None = None,
+    play_start_beat: float | None = None,
+    play_stop_beat: float | None = None,
+    loop_start_beat: float | None = None,
+    loop_length_beats: float | None = None,
+    loop_enabled: bool | None = None,
+    name: str | None = None,
+    allow_overlap: bool = False,
+    dry_run: bool = False,
+    label: str | None = None,
+    expected_clip_name: str | None = None,
+    expected_sample_name: str | None = None,
+    expected_start_beat: float | None = None,
+    expected_length_beats: float | None = None,
+    expected_bpm: float | None = None,
+    expected_mode: str | None = None,
+    expected_warp_points: int | None = None,
+    expected_event_count: int | None = None,
+) -> dict:
+    """Edit clip-container bounds, play/loop region and name via 5.2 reflection.
+
+    ``timeline_start_beat`` moves the Arrangement clip; ``play_start_beat`` /
+    ``play_stop_beat`` set the clip's playback region; ``loop_start_beat`` /
+    ``loop_length_beats`` set the loop region; ``timeline_length_beats`` resizes
+    the clip. Audio-event ``content_start_beat`` lives in
+    ``edit_audio_event_mix_and_fades``. Moving/resizing refuses to overlap a
+    sibling clip on the same lane unless ``allow_overlap=true``. After a move
+    that reorders the lane, re-list via ``list_arranger_clips`` before chaining.
+    """
+    fields: dict = {}
+    if timeline_start_beat is not None:
+        v = _finite_number(timeline_start_beat, "timeline_start_beat")
+        if v < 0.0:
+            raise BridgeError("timeline_start_beat must be >= 0", 400, "bad_request")
+        fields["startBeat"] = v
+    if timeline_length_beats is not None:
+        fields["lengthBeats"] = _finite_number(
+            timeline_length_beats, "timeline_length_beats", positive=True
+        )
+    if timeline_end_beat is not None:
+        fields["endBeat"] = _finite_number(
+            timeline_end_beat, "timeline_end_beat", positive=True
+        )
+    if timeline_length_beats is not None and timeline_end_beat is not None:
+        raise BridgeError(
+            "timeline_length_beats and timeline_end_beat are mutually exclusive",
+            400,
+            "bad_request",
+        )
+    if play_start_beat is not None:
+        v = _finite_number(play_start_beat, "play_start_beat")
+        if v < 0.0:
+            raise BridgeError("play_start_beat must be >= 0", 400, "bad_request")
+        fields["playStart"] = v
+    if play_stop_beat is not None:
+        fields["playStop"] = _finite_number(play_stop_beat, "play_stop_beat", positive=True)
+    if loop_start_beat is not None:
+        v = _finite_number(loop_start_beat, "loop_start_beat")
+        if v < 0.0:
+            raise BridgeError("loop_start_beat must be >= 0", 400, "bad_request")
+        fields["loopStart"] = v
+    if loop_length_beats is not None:
+        fields["loopLength"] = _finite_number(
+            loop_length_beats, "loop_length_beats", positive=True
+        )
+    if loop_enabled is not None:
+        if not isinstance(loop_enabled, bool):
+            raise BridgeError("loop_enabled must be a boolean", 400, "bad_request")
+        fields["loopEnabled"] = loop_enabled
+    if name is not None:
+        if not isinstance(name, str):
+            raise BridgeError("name must be a string", 400, "bad_request")
+        fields["name"] = name
+    if not fields:
+        raise BridgeError(
+            "at least one clip-container field is required "
+            "(timeline_start_beat, timeline_length_beats, timeline_end_beat, "
+            "play_start_beat, play_stop_beat, loop_start_beat, loop_length_beats, "
+            "loop_enabled, name)",
+            400,
+            "bad_request",
+        )
+
+    query, target_kind, resolved_track, resolved_clip = _resolve_target(
+        track_name, track_index, slot, clip_index, arranger_selected
+    )
+    auto_guard, _ = _container_auto_guards(query, target_kind, resolved_track, resolved_clip)
+    guard = _merge_guards(
+        auto_guard,
+        {
+            "expected_clip_name": expected_clip_name,
+            "expected_sample_name": expected_sample_name,
+            "expected_start_beat": expected_start_beat,
+            "expected_length_beats": expected_length_beats,
+            "expected_bpm": expected_bpm,
+            "expected_mode": expected_mode,
+            "expected_warp_points": expected_warp_points,
+            "expected_event_count": expected_event_count,
+        },
+    )
+
+    body = dict(query)
+    body.update(_bridge_guards(guard))
+    body.update(fields)
+    body["apply"] = not dry_run
+    if allow_overlap:
+        body["allowOverlap"] = True
+    if label is not None and label.strip():
+        body["label"] = label
+
+    res = _bridge_call("POST", "/v1/5.2/clip/container", body=body, timeout=30)
+    verification = "verified" if (not dry_run and res.get("verified")) else "acknowledged"
+    payload = canonical_ok(
+        {
+            "target": res.get("target"),
+            "targetSelector": query,
+            "clipClass": res.get("clipClass"),
+            "apply": bool(res.get("apply")),
+            "clipIndex": res.get("clipIndex"),
+            "previousClipIndex": res.get("previousClipIndex"),
+            "guard": guard,
+            "verified": bool(res.get("verified", False)),
+            "undo": res.get("undo"),
+            "before": res.get("before"),
+            "after": res.get("after"),
         },
         verification=verification,
     )

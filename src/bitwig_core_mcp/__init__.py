@@ -21,10 +21,13 @@ from .paths import (
 )
 from .audio_events import (
     edit_audio_event_mix_and_fades,
+    edit_clip_container,
     inspect_audio_events,
+    inspect_clip_container,
     list_arranger_clips,
     set_audio_stretch_and_tempo,
 )
+from .clip_properties import get_clip_properties, set_clip_properties
 from .core import (
     CAPABILITY_TAGS,
     canonical_ok,
@@ -61,10 +64,13 @@ __all__ = [
     "canonical_ok",
     "capabilities_payload",
     "format_session",
+    "get_clip_properties",
     "get_project",
     "edit_audio_event_mix_and_fades",
+    "edit_clip_container",
     "get_session",
     "inspect_audio_events",
+    "inspect_clip_container",
     "launch_clip",
     "launch_scene",
     "list_audio_files",
@@ -79,6 +85,7 @@ __all__ = [
     "resolve_track",
     "server_status",
     "set_audio_stretch_and_tempo",
+    "set_clip_properties",
     "set_device_param",
     "transport",
     "write_clip",
