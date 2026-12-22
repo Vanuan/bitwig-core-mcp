@@ -2,7 +2,7 @@
 
 Standalone stdio `FastMCP` server and reusable Python client implementing the generic
 [`bitwig-mcp-core/v0`](https://github.com/Vanuan/daw-mcp-specification) subset over the DrumsMCP
-Bitwig extension HTTP API (`127.0.0.1:8182`, bridge 1.2.0+).
+Bitwig extension HTTP API (`127.0.0.1:8182`, bridge 1.9.0+; the generic core tools work from 1.2.0).
 
 This repository is intentionally free of drum-machine kit/pad, snapshot, DSP, warp, and async-job
 semantics. Those belong to profile/DSP servers such as `drum-mcp` and `voice-mcp`, which can reuse
@@ -17,7 +17,8 @@ endpoint; generic device access uses `/v1/devices` and `/v1/device/param`.
 | `bridge_health` | Raw bridge diagnostic: host/app/API version, importer extension, transport state. |
 | `server_status` | Canonical structured health envelope (`ok`, `backend`, `verification`, `data` with `connected`). |
 | `get_session` | Formatted session snapshot: transport, tracks (DRUM flag, mute/solo/armed), scenes, occupied clip slots. |
-| `get_project` | Current opened project: `name`, `modified`, resolved `.bwproject` `path`, `projectDir`, `recordingsDir`, `samplesDir` (with existence flags). Read-only; path resolution combines the host project name with recent-project state and the project root. |
+| `get_project` | Current opened project: `name`, `modified`, `projectBinding` (`file`/`untitled`/`ambiguous`/`unknown`), resolved `.bwproject` `path`, `projectDir`, `recordingsDir`, `samplesDir`, `managedSamplesDir`, and discovered `bitwigRoots` (`projects`/`libraries`/`soundContent`). Read-only; live project name is read from `GET /v1/project` on every call and re-resolved immediately when it changes. |
+| `list_project_audio_references` | Read the saved `.bwproject` and list existing audio references (project-relative `recordings/`/`samples/` plus external paths dragged into Bitwig) with `fileId` handles and header-only `soundfile.info` metadata. Warns when the project is modified so you can press Ctrl+S to flush new clips. Read-only. |
 | `list_tracks` | Canonical structured track list (index, name, type, `hasDrumPads`, mute, solo, normalized volume). Bounded to the 64-track bank. |
 | `list_scenes` | Canonical structured scene list (index, name, `occupied`, `occupiedTrackCount`). Read-only. |
 | `launch_clip` | Canonical Clip Launcher launch by track selector + slot. **May start transport playback.** |
@@ -27,6 +28,10 @@ endpoint; generic device access uses `/v1/devices` and `/v1/device/param`.
 | `list_devices` | List devices on a track or the selected track (no selection -> `precondition_failed`). Bounded to the first 8 devices per track and 64-track bank. `include_parameters=true` reads the active remote-control page (up to 8 params) and may change selected track/device/page focus. |
 | `set_device_param` | Set one normalized device remote-control parameter (0..1) after resolving track/device/param. Device omitted -> first instrument/device on the resolved track. Optional `expected_current` guard (tolerance `1e-4`) -> `precondition_failed` with no write. Returns observed value; `verification="verified"` when readback is within `1e-3`, otherwise `acknowledged`. May change selection/focus. |
 | `transport` | `play`, `continue`, `stop`, `togglePlay`, `undo`, `redo`, `setTempo` (20..999), `setPosition` (`beats >= 0`), `arrangerRecord` (`enabled`), `returnToArrangement` (optional track), `launchClip` (track + `slot`). Transport writes are not always undoable. |
+| `list_arranger_clips` | Experimental Bitwig 5.2 only, SHA-256-gated reflection: flattened Arrangement clip list with `trackIndex`/`trackName`, `clipIndex`, raw `name`, `sampleName`, `displayName`, timing, `eventCount`, `mode`, `tempo`, `warpPoints`, `raw`, `reverse`, and a compact `guard` object for write tools. `clip_index` is read-time only; re-query after edits that add/remove/reorder clips. Optional `track_name`/`track_index` filter and `include_events`. Read-only. |
+| `inspect_audio_events` | Experimental 5.2 reflection read for a Launcher slot, unselected Arrangement clip (`track` + `clip_index`), or selected Arrangement clip (`arranger_selected=true`). Returns event details, `sampleName`, and a compact `guard` object. Read-only. |
+| `set_audio_stretch_and_tempo` | Experimental 5.2 reflection: `mode`, `tempo`, `keep_end`, and common warp flags (`preserve_formants`, `preserve_transients_mode`, `onset_threshold`); `mode` + `tempo` is atomic in one Undo step (e.g. RAW → `STRETCH_SUBBANDS_24` @ 72.5 BPM). Accepts `expected_*` guards from the read tools (missing ones are auto-filled from a prior read). `event_index`/`all_events` for multi-event clips, `allow_warp_collapse` for >2 warp markers, `dry_run=true` for read-only preview. Native single-step Undo; returns `guard`, before/after, undo, verification, and top-level `warnings`. |
+| `edit_audio_event_mix_and_fades` | Experimental 5.2 reflection: `gain_db`, `transpose`, `pan`, `reverse`, `fade_in_beats`, `fade_out_beats`, fade shapes, timing, and RAW trim. Accepts `expected_*` guards; `event_index`/`all_events`; `overwrite_curves` for multi-point expression curves; `dry_run=true`. Native single-step Undo; top-level `warnings`. Stretch/tempo edits use `set_audio_stretch_and_tempo`. |
 
 Canonical tools return:
 
@@ -41,7 +46,16 @@ and structured failures:
 ```
 
 `get_session` and `bridge_health` preserve their existing text/raw wire output for compatibility.
-The bridge remains the source of truth. Grid `setStep` writes (`read_clip`/`write_clip` and
+The 5.2 reflection tools expose a compact `guard` object from `list_arranger_clips` and
+`inspect_audio_events`; pass its `expected_*` keys back to the write tools. Caller-supplied
+`expected_*` values take precedence and catch stale reads; pass them when targeting Arrangement
+clips. Any omitted guard falls back to the server's immediate pre-write snapshot (server-side race
+protection only, not stale-read detection). Write tools never
+silently bypass 409 safety rails (`precondition_failed`, `multi_event_clip`,
+`warp_points_collapse`, `curve_overwrite_required`): they return explicit messages and require the
+corresponding opt-in flags. `dry_run=true` maps to `apply=false`, `warnings` is surfaced at the top
+level of the tool response, and `reflection_unavailable`/`native_unavailable` explains the SHA-256
+gate on non-5.2 builds instead of leaking a raw HTTP error. The bridge remains the source of truth. Grid `setStep` writes (`read_clip`/`write_clip` and
 `drum-mcp`) bypass Bitwig Undo, while clip imports/deletes are undoable. Scene launches and device
 operations share Bitwig's selection, cursor/device focus, remote-control page, and transport state
 with other controllers.
@@ -58,6 +72,10 @@ uv sync --frozen        # Python 3.12 venv at .venv from pyproject.toml + uv.loc
 | --- | --- |
 | `BITWIG_MCP_BASE_URL` | fallback `DRUMSMCP_BASE_URL`, then `http://127.0.0.1:8182` |
 | `BITWIG_MCP_DEFAULT_TRACK` | fallback `DRUMSMCP_DEFAULT_TRACK`; optional default track name when selectors are omitted |
+| `BITWIG_PROJECTS_ROOTS` | optional override; default discovers project roots from Bitwig `*.prefs` (legacy `BITWIG_MCP_PROJECTS_ROOT` / `DRUMSMCP_PROJECTS_ROOT` also accepted) |
+| `BITWIG_ASSET_ROOTS` | optional read-only override; default uses discovered Bitwig library/sound-content roots |
+| `BITWIG_PROJECT_OVERRIDE` | unset (headless project dir or `.bwproject`; never set in Zed) |
+| `BITWIG_CONFIG_DIR` | OS-standard Bitwig config dir (Linux `~/.BitwigStudio`, macOS/Windows platform equivalents) |
 
 ## Reusable package
 
@@ -84,6 +102,12 @@ from bitwig_core_mcp.bridge import (
     project_tempo,
     bridge_track,
     resolve_track,
+)
+from bitwig_core_mcp.audio_events import (
+    edit_audio_event_mix_and_fades,
+    inspect_audio_events,
+    list_arranger_clips,
+    set_audio_stretch_and_tempo,
 )
 from bitwig_core_mcp.core import (
     canonical_ok,

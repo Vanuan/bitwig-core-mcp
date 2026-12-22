@@ -2,7 +2,8 @@
 
 Exercises the generic bitwig-mcp-core/v0 tool surface against the running
 DrumsMCP bridge. It is read-mostly: the only transport write is setPosition,
-which is restored to its original value; no clips are launched or modified.
+which is restored to its original value; no clips are launched or modified. The
+read_clip tests self-seed and clean up their scratch slot (default slot 3).
 """
 
 import asyncio
@@ -15,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 SERVER_DIR = HERE.parent
 TRACK = os.environ.get("TRACK_NAME", "Acoustic Drums Kit 3 Clean")
 SLOT = int(os.environ.get("SLOT", "7"))
+EXISTING_SLOT = int(os.environ.get("EXISTING_SLOT", "3"))
 BASE = (
     os.environ.get("BITWIG_MCP_BASE_URL")
     or os.environ.get("DRUMSMCP_BASE_URL")
@@ -34,6 +36,43 @@ def cleanup_slot(track_index: int, slot: int) -> None:
             )
     except Exception:
         pass
+
+
+def ensure_seed_clip(track_index: int, slot: int) -> bool:
+    """Create a notes clip only if the slot is empty; return True when created."""
+    import httpx
+
+    with httpx.Client(timeout=15) as client:
+        probe = client.get(
+            BASE + "/v1/clip/grid",
+            params={
+                "trackIndex": track_index,
+                "slot": slot,
+                "stepSize": 0.25,
+                "steps": 16,
+                "keyMin": 0,
+                "keyMax": 127,
+            },
+            headers={"Connection": "close"},
+        )
+        if probe.status_code == 200 and probe.json().get("exists"):
+            return False
+        res = client.post(
+            BASE + "/v1/clip/grid",
+            json={
+                "trackIndex": track_index,
+                "slot": slot,
+                "overwrite": True,
+                "notes": [
+                    {"x": 0, "y": 36, "velocity": 0.8, "duration": 0.25},
+                    {"x": 4, "y": 38, "velocity": 0.8, "duration": 0.25},
+                ],
+            },
+            headers={"Connection": "close"},
+        )
+        if res.status_code != 200:
+            raise RuntimeError(f"could not seed slot {slot}: {res.status_code} {res.text[:200]}")
+        return True
 
 
 async def run():
@@ -66,6 +105,7 @@ async def run():
                     "server_status",
                     "get_session",
                     "get_project",
+                    "list_project_audio_references",
                     "list_tracks",
                     "list_scenes",
                     "launch_clip",
@@ -74,6 +114,10 @@ async def run():
                     "write_clip",
                     "list_devices",
                     "set_device_param",
+                    "list_arranger_clips",
+                    "inspect_audio_events",
+                    "set_audio_stretch_and_tempo",
+                    "edit_audio_event_mix_and_fades",
                     "transport",
                 ]
             )
@@ -103,8 +147,8 @@ async def run():
                     "clip-slots",
                     "clip-notes",
                     "devices",
-                ]
-                ,
+                    "media",
+                ],
                 txt[:400],
             )
 
@@ -153,7 +197,21 @@ async def run():
                 and gp.get("pathResolved") is True
                 and isinstance(gp.get("path"), str)
                 and os.path.isfile(gp.get("path", ""))
-                and isinstance(gp.get("recordingsDir"), str),
+                and isinstance(gp.get("recordingsDir"), str)
+                and isinstance(gp.get("managedSamplesDir"), str)
+                and isinstance(gp.get("bitwigRoots"), dict),
+                txt[:500],
+            )
+
+            res, txt = await call("list_project_audio_references", {"limit": 5})
+            data = json.loads(txt) if txt.startswith("{") else {}
+            refs = data.get("references") or []
+            check(
+                "list_project_audio_references",
+                (not res.isError)
+                and data.get("ok") is True
+                and data.get("count", 0) >= 1
+                and all(r.get("fileId", "").startswith("proj:") for r in refs),
                 txt[:500],
             )
 
@@ -179,6 +237,80 @@ async def run():
                 and len(scenes) > 0
                 and any(s.get("index") == 0 for s in scenes),
                 txt[:400],
+            )
+
+            res, txt = await call("list_arranger_clips", {"include_events": False})
+            data = json.loads(txt) if txt.startswith("{") else {}
+            clips = data.get("data", {}).get("clips", [])
+            first_audio = next(
+                (c for c in clips if c.get("audio") and c.get("eventCount", 0) >= 1),
+                None,
+            )
+            check(
+                "list_arranger_clips",
+                (not res.isError)
+                and data.get("ok") is True
+                and data.get("verification") == "verified"
+                and isinstance(clips, list)
+                and len(clips) >= 1
+                and all("clipIndex" in c and "trackIndex" in c for c in clips)
+                and all(isinstance(c.get("guard"), dict) for c in clips)
+                and (
+                    first_audio is None
+                    or bool(first_audio.get("sampleName") or first_audio.get("displayName"))
+                ),
+                txt[:500],
+            )
+            if first_audio is not None:
+                res, txt = await call(
+                    "inspect_audio_events",
+                    {
+                        "track_index": first_audio["trackIndex"],
+                        "clip_index": first_audio["clipIndex"],
+                    },
+                )
+                data = json.loads(txt) if txt.startswith("{") else {}
+                events = data.get("data", {}).get("events", [])
+                check(
+                    "inspect_audio_events",
+                    (not res.isError)
+                    and data.get("ok") is True
+                    and len(events) >= 1
+                    and all("mode" in e and "tempo" in e for e in events)
+                    and isinstance(data.get("data", {}).get("guard"), dict),
+                    txt[:400],
+                )
+
+                res, txt = await call(
+                    "edit_audio_event_mix_and_fades",
+                    {
+                        "track_index": first_audio["trackIndex"],
+                        "clip_index": first_audio["clipIndex"],
+                        "dry_run": True,
+                        "fade_in_beats": 0.25,
+                        **(first_audio.get("guard") or {}),
+                    },
+                )
+                data = json.loads(txt) if txt.startswith("{") else {}
+                pdata = data.get("data", {}) if isinstance(data, dict) else {}
+                check(
+                    "edit_audio_event_mix_and_fades dry_run (guarded, read-only)",
+                    (not res.isError)
+                    and data.get("ok") is True
+                    and pdata.get("apply") is False
+                    and int(pdata.get("guard", {}).get("expected_event_count", -1)) >= 1
+                    and isinstance(data.get("warnings"), list),
+                    txt[:400],
+                )
+
+            res, txt = await call(
+                "set_audio_stretch_and_tempo",
+                {"tempo": 105.0, "track_index": 0},
+            )
+            check(
+                "set_audio_stretch_and_tempo requires explicit target kind",
+                res.isError is True and "slot, clip_index, or arranger_selected" in txt,
+                txt[:300],
             )
 
             res, txt = await call("launch_clip", {"track_name": TRACK, "slot": -1})
@@ -240,55 +372,60 @@ async def run():
             await call("transport", {"action": "setPosition", "beats": orig_position})
 
             # ---------------- read_clip / write_clip ----------------
-            res, txt = await call("read_clip", {"track_name": TRACK, "slot": 3})
-            data = json.loads(txt) if txt.startswith("{") else {}
-            rd = data.get("data", {}) if isinstance(data, dict) else {}
-            notes = rd.get("notes") or []
-            check(
-                "read_clip existing",
-                (not res.isError)
-                and data.get("ok") is True
-                and data.get("verification") == "verified"
-                and rd.get("occupied") is True
-                and rd.get("contentType") == "notes"
-                and isinstance(rd.get("clip"), dict)
-                and isinstance(notes, list)
-                and len(notes) > 0
-                and all(
-                    0 <= n.get("pitch", -1) <= 127
-                    and n.get("startBeats", -1) >= 0
-                    and n.get("durationBeats", 0) > 0
-                    and 1 <= n.get("velocity", 0) <= 127
-                    for n in notes
-                ),
-                txt[:500],
-            )
-            res, txt = await call("read_clip", {"track_name": TRACK, "slot": SLOT})
-            data = json.loads(txt) if txt.startswith("{") else {}
-            rd = data.get("data", {}) if isinstance(data, dict) else {}
-            check(
-                "read_clip empty slot",
-                (not res.isError)
-                and data.get("ok") is True
-                and rd.get("occupied") is False
-                and rd.get("contentType") == "unknown"
-                and rd.get("clip") is None
-                and rd.get("notes") == [],
-                txt[:400],
-            )
-            res, txt = await call(
-                "read_clip",
-                {"track_name": TRACK, "slot": 3, "include_notes": False},
-            )
-            data = json.loads(txt) if txt.startswith("{") else {}
-            rd = data.get("data", {}) if isinstance(data, dict) else {}
-            check(
-                "read_clip include_notes=false",
-                (not res.isError)
-                and rd.get("occupied") is True
-                and rd.get("notes") == [],
-                txt[:300],
-            )
+            seed_created = ensure_seed_clip(0, EXISTING_SLOT)
+            try:
+                res, txt = await call("read_clip", {"track_name": TRACK, "slot": EXISTING_SLOT})
+                data = json.loads(txt) if txt.startswith("{") else {}
+                rd = data.get("data", {}) if isinstance(data, dict) else {}
+                notes = rd.get("notes") or []
+                check(
+                    "read_clip existing",
+                    (not res.isError)
+                    and data.get("ok") is True
+                    and data.get("verification") == "verified"
+                    and rd.get("occupied") is True
+                    and rd.get("contentType") == "notes"
+                    and isinstance(rd.get("clip"), dict)
+                    and isinstance(notes, list)
+                    and len(notes) > 0
+                    and all(
+                        0 <= n.get("pitch", -1) <= 127
+                        and n.get("startBeats", -1) >= 0
+                        and n.get("durationBeats", 0) > 0
+                        and 1 <= n.get("velocity", 0) <= 127
+                        for n in notes
+                    ),
+                    txt[:500],
+                )
+                res, txt = await call("read_clip", {"track_name": TRACK, "slot": SLOT})
+                data = json.loads(txt) if txt.startswith("{") else {}
+                rd = data.get("data", {}) if isinstance(data, dict) else {}
+                check(
+                    "read_clip empty slot",
+                    (not res.isError)
+                    and data.get("ok") is True
+                    and rd.get("occupied") is False
+                    and rd.get("contentType") == "unknown"
+                    and rd.get("clip") is None
+                    and rd.get("notes") == [],
+                    txt[:400],
+                )
+                res, txt = await call(
+                    "read_clip",
+                    {"track_name": TRACK, "slot": EXISTING_SLOT, "include_notes": False},
+                )
+                data = json.loads(txt) if txt.startswith("{") else {}
+                rd = data.get("data", {}) if isinstance(data, dict) else {}
+                check(
+                    "read_clip include_notes=false",
+                    (not res.isError)
+                    and rd.get("occupied") is True
+                    and rd.get("notes") == [],
+                    txt[:300],
+                )
+            finally:
+                if seed_created:
+                    cleanup_slot(0, EXISTING_SLOT)
 
             cleanup_slot(0, SLOT)
             try:

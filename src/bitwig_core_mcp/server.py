@@ -10,7 +10,8 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from . import __version__
 from .bridge import BridgeError, bridge_health as _bridge_health
-from . import core
+from . import audio_events, core
+from .paths import PathResolutionError, list_project_audio_references as _list_project_audio_references
 
 mcp = FastMCP(
     "bitwig-core-mcp",
@@ -67,6 +68,7 @@ def capabilities() -> str:
             server_version=__version__,
             profiles=[],
             extensions=[],
+            capabilities=[*core.CAPABILITY_TAGS, "media"],
             conformance="declared",
         )
     )
@@ -115,14 +117,50 @@ def get_session() -> str:
     title="Current project",
     description=(
         "Return the currently opened Bitwig project: name from the host, modified flag, "
-        "resolved .bwproject path, project directory, recordings directory, and samples "
-        "directory. Read-only. Path resolution searches BITWIG_MCP_PROJECTS_ROOT / "
-        "DRUMSMCP_PROJECTS_ROOT, ~/Bitwig Studio/Projects, and the host's recent-project list. "
-        "pathResolved=false means the project file was not found on disk."
+        "projectBinding (file|untitled|ambiguous|unknown), resolved .bwproject path, "
+        "project directory, recordings directory, project samples directory, managed "
+        "samples directory, and discovered bitwigRoots (projects/libraries/soundContent). "
+        "Read-only. The live project name is read from GET /v1/project on every call; project "
+        "roots are discovered from Bitwig's own prefs (with optional BITWIG_PROJECTS_ROOTS / "
+        "BITWIG_PROJECT_OVERRIDE overrides). pathResolved=false means the project file was "
+        "not found."
     ),
 )
 def get_project() -> str:
     return _canonical_tool(core.get_project)
+
+
+@mcp.tool(
+    title="List project audio references",
+    description=(
+        "Read the open project's saved .bwproject file and return audio files referenced by "
+        "Arrangement/clip content that exist on disk, including external paths dragged into "
+        "Bitwig. Returns short fileId handles (proj:...) usable as file_ref/wav_path by DSP "
+        "tools, plus header-only soundfile.info metadata. Read-only. If the project is modified, "
+        "press Ctrl+S in Bitwig so new clips are flushed to .bwproject before re-running."
+    ),
+)
+def list_project_audio_references(
+    pattern: str | None = None,
+    limit: int = 200,
+    include_metadata: bool = True,
+) -> str:
+    try:
+        return _pretty(
+            _list_project_audio_references(
+                pattern=pattern,
+                limit=limit,
+                include_metadata=include_metadata,
+            )
+        )
+    except PathResolutionError as e:
+        payload = {"ok": False, "error": e.code, "message": str(e)}
+        if e.details:
+            payload["details"] = e.details
+        raise ToolError(json.dumps(payload, indent=2))
+    except Exception as e:
+        payload = core.canonical_error(f"{type(e).__name__}: {e}", "internal_error")
+        raise ToolError(json.dumps(payload, indent=2))
 
 
 @mcp.tool(
@@ -145,6 +183,213 @@ def list_tracks() -> str:
 )
 def list_scenes() -> str:
     return _canonical_tool(core.list_scenes)
+
+
+@mcp.tool(
+    title="List Arrangement clips (5.2 reflection)",
+    description=(
+        "Experimental Bitwig 5.2 only, SHA-256-gated reflection: list Arrangement clips per "
+        "track. Read-only. Returns a flattened clip list with trackIndex/trackName, clipIndex, "
+        "raw clip name, sampleName (source audio basename), displayName (clip name or sample "
+        "fallback), startBeat/endBeat/lengthBeats, eventCount, mode, tempo, warpPoints, raw, "
+        "reverse, and a compact guard object. Pass that guard back to the write tools to detect "
+        "stale targets. Optional track_name/track_index filter; include_events adds full event "
+        "details. clip_index is a read-time lane index only: re-query after any edit that adds, "
+        "removes, or reorders clips."
+    ),
+)
+def list_arranger_clips(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    include_events: bool = False,
+) -> str:
+    return _canonical_tool(
+        audio_events.list_arranger_clips,
+        track_name=track_name,
+        track_index=track_index,
+        include_events=include_events,
+    )
+
+
+@mcp.tool(
+    title="Inspect audio events (5.2 reflection)",
+    description=(
+        "Experimental Bitwig 5.2 only, SHA-256-gated reflection: read audio-event details for "
+        "a Launcher slot (track + slot), an unselected Arrangement clip (track + clip_index), "
+        "or the currently selected Arrangement clip (arranger_selected=true). Read-only. "
+        "Returns mode, tempo, timing, trim, fades, warp markers, formant/transient options, "
+        "expression summaries/point counts, sampleName, and a compact guard object for write tools."
+    ),
+)
+def inspect_audio_events(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    slot: int | None = None,
+    clip_index: int | None = None,
+    arranger_selected: bool = False,
+) -> str:
+    return _canonical_tool(
+        audio_events.inspect_audio_events,
+        track_name=track_name,
+        track_index=track_index,
+        slot=slot,
+        clip_index=clip_index,
+        arranger_selected=arranger_selected,
+    )
+
+
+@mcp.tool(
+    title="Set audio stretch and tempo (5.2 reflection)",
+    description=(
+        "Experimental Bitwig 5.2 only, SHA-256-gated reflection: set stretch mode, native Set "
+        "Event Tempo, keep_end, and common warp flags (preserve_formants, "
+        "preserve_transients_mode, onset_threshold) on a Launcher slot, an unselected "
+        "Arrangement clip (track + clip_index), or the selected Arrangement clip "
+        "(arranger_selected=true). Pass the expected_* fields from list_arranger_clips or "
+        "inspect_audio_events when targeting Arrangement clips; omitted guards fall back to an "
+        "immediate pre-write read (server-side race protection only, not stale-read detection). "
+        "Safety rails are never bypassed silently: multi-event clips require event_index "
+        "or all_events=true, and >2 warp markers require allow_warp_collapse=true. dry_run=true "
+        "maps to apply=false and returns warnings/before without writing. Native single-step "
+        "Bitwig Undo; returns guard, before/after, undo, verification, and top-level warnings."
+    ),
+)
+def set_audio_stretch_and_tempo(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    slot: int | None = None,
+    clip_index: int | None = None,
+    arranger_selected: bool = False,
+    tempo: float | None = None,
+    mode: str | None = None,
+    keep_end: bool = True,
+    preserve_formants: bool | None = None,
+    preserve_transients_mode: str | None = None,
+    onset_threshold: float | None = None,
+    event_index: int | None = None,
+    all_events: bool = False,
+    allow_warp_collapse: bool = False,
+    dry_run: bool = False,
+    expected_clip_name: str | None = None,
+    expected_sample_name: str | None = None,
+    expected_start_beat: float | None = None,
+    expected_length_beats: float | None = None,
+    expected_bpm: float | None = None,
+    expected_mode: str | None = None,
+    expected_warp_points: int | None = None,
+    expected_event_count: int | None = None,
+) -> str:
+    return _canonical_tool(
+        audio_events.set_audio_stretch_and_tempo,
+        track_name=track_name,
+        track_index=track_index,
+        slot=slot,
+        clip_index=clip_index,
+        arranger_selected=arranger_selected,
+        tempo=tempo,
+        mode=mode,
+        keep_end=keep_end,
+        preserve_formants=preserve_formants,
+        preserve_transients_mode=preserve_transients_mode,
+        onset_threshold=onset_threshold,
+        event_index=event_index,
+        all_events=all_events,
+        allow_warp_collapse=allow_warp_collapse,
+        dry_run=dry_run,
+        expected_clip_name=expected_clip_name,
+        expected_sample_name=expected_sample_name,
+        expected_start_beat=expected_start_beat,
+        expected_length_beats=expected_length_beats,
+        expected_bpm=expected_bpm,
+        expected_mode=expected_mode,
+        expected_warp_points=expected_warp_points,
+        expected_event_count=expected_event_count,
+    )
+
+
+@mcp.tool(
+    title="Edit audio event mix and fades (5.2 reflection)",
+    description=(
+        "Experimental Bitwig 5.2 only, SHA-256-gated reflection: edit focused mix/fade/timing "
+        "fields (gain_db, transpose, pan, reverse, fade_in_beats, fade_out_beats, "
+        "fade_in_shape, fade_out_shape, start_beat, length_beats, content_start_beat, "
+        "sample_stop_time, sample_stop_fade_time) on a Launcher slot, an unselected Arrangement "
+        "clip (track + clip_index), or the selected Arrangement clip. Pass the expected_* "
+        "fields from list_arranger_clips or inspect_audio_events when targeting Arrangement "
+        "clips; omitted guards fall back to an immediate pre-write read (server-side race "
+        "protection only). Multi-event clips require event_index or all_events=true; existing "
+        "multi-point expression curves require overwrite_curves=true. dry_run=true returns "
+        "warnings/before without writing. Native single-step Undo; top-level warnings are always "
+        "returned (e.g. field_inactive_in_mode). Stretch/tempo edits use set_audio_stretch_and_tempo."
+    ),
+)
+def edit_audio_event_mix_and_fades(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    slot: int | None = None,
+    clip_index: int | None = None,
+    arranger_selected: bool = False,
+    event_index: int | None = None,
+    all_events: bool = False,
+    gain_db: float | None = None,
+    transpose: float | None = None,
+    pan: float | None = None,
+    reverse: bool | None = None,
+    fade_in_beats: float | None = None,
+    fade_out_beats: float | None = None,
+    fade_in_shape: str | None = None,
+    fade_out_shape: str | None = None,
+    start_beat: float | None = None,
+    length_beats: float | None = None,
+    content_start_beat: float | None = None,
+    sample_stop_time: float | None = None,
+    sample_stop_fade_time: float | None = None,
+    overwrite_curves: bool = False,
+    dry_run: bool = False,
+    label: str | None = None,
+    expected_clip_name: str | None = None,
+    expected_sample_name: str | None = None,
+    expected_start_beat: float | None = None,
+    expected_length_beats: float | None = None,
+    expected_bpm: float | None = None,
+    expected_mode: str | None = None,
+    expected_warp_points: int | None = None,
+    expected_event_count: int | None = None,
+) -> str:
+    return _canonical_tool(
+        audio_events.edit_audio_event_mix_and_fades,
+        track_name=track_name,
+        track_index=track_index,
+        slot=slot,
+        clip_index=clip_index,
+        arranger_selected=arranger_selected,
+        event_index=event_index,
+        all_events=all_events,
+        gain_db=gain_db,
+        transpose=transpose,
+        pan=pan,
+        reverse=reverse,
+        fade_in_beats=fade_in_beats,
+        fade_out_beats=fade_out_beats,
+        fade_in_shape=fade_in_shape,
+        fade_out_shape=fade_out_shape,
+        start_beat=start_beat,
+        length_beats=length_beats,
+        content_start_beat=content_start_beat,
+        sample_stop_time=sample_stop_time,
+        sample_stop_fade_time=sample_stop_fade_time,
+        overwrite_curves=overwrite_curves,
+        dry_run=dry_run,
+        label=label,
+        expected_clip_name=expected_clip_name,
+        expected_sample_name=expected_sample_name,
+        expected_start_beat=expected_start_beat,
+        expected_length_beats=expected_length_beats,
+        expected_bpm=expected_bpm,
+        expected_mode=expected_mode,
+        expected_warp_points=expected_warp_points,
+        expected_event_count=expected_event_count,
+    )
 
 
 @mcp.tool(
