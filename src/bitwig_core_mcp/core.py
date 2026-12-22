@@ -7,6 +7,9 @@ not include drum-kit, clip-grid, snapshot, DSP, or async-job semantics.
 from __future__ import annotations
 
 import math
+import os
+import re
+from pathlib import Path
 
 from .bridge import BridgeError, DEFAULT_TRACK, bridge_request, resolve_track
 
@@ -113,6 +116,142 @@ def server_status() -> dict:
     data.pop("ok", None)
     data["connected"] = True
     return canonical_ok(data)
+
+
+def _projects_search_roots() -> list[Path]:
+    roots: list[Path] = []
+    for key in ("BITWIG_MCP_PROJECTS_ROOT", "DRUMSMCP_PROJECTS_ROOT"):
+        raw = os.environ.get(key)
+        if raw:
+            for part in raw.split(os.pathsep):
+                if part.strip():
+                    roots.append(Path(part).expanduser())
+    for key in ("DRUMSMCP_AUDIO_ROOT", "VOICE_MCP_AUDIO_ROOT", "BITWIG_MCP_AUDIO_ROOT"):
+        raw = os.environ.get(key)
+        if raw:
+            p = Path(raw).expanduser()
+            if p.name == "recordings":
+                roots.append(p.parent.parent)
+    roots.append(Path(os.path.expanduser("~/Bitwig Studio/Projects")))
+    out: list[Path] = []
+    seen: set[str] = set()
+    for root in roots:
+        try:
+            resolved = root.expanduser().resolve()
+        except OSError:
+            resolved = root
+        key = str(resolved)
+        if key not in seen:
+            seen.add(key)
+            out.append(resolved)
+    return out
+
+
+def _recent_project_paths() -> list[Path]:
+    """Best-effort recent-project paths extracted from Bitwig's prefs files."""
+    prefs_dir = Path(os.path.expanduser("~/.BitwigStudio/prefs"))
+    if not prefs_dir.is_dir():
+        return []
+    out: list[Path] = []
+    seen: set[str] = set()
+    for pref in sorted(prefs_dir.glob("*.prefs"), reverse=True):
+        try:
+            data = pref.read_bytes()
+        except OSError:
+            continue
+        for match in re.finditer(rb"(/[^\x00-\x1f\x7f-\xff]{1,400}?\.bwproject)", data):
+            raw = match.group(1).decode("utf-8", "ignore").strip()
+            if not raw:
+                continue
+            p = Path(raw)
+            if not p.is_file():
+                continue
+            try:
+                key = str(p.resolve())
+            except OSError:
+                key = str(p)
+            if key not in seen:
+                seen.add(key)
+                out.append(p)
+    return out
+
+
+def _resolve_project_path(name: str) -> tuple[Path | None, list[Path]]:
+    wanted = name.strip().rstrip("*").strip()
+    if not wanted:
+        return None, []
+    target = wanted.lower()
+    recent = _recent_project_paths()
+    candidates: list[Path] = []
+    seen: set[str] = set()
+
+    def add(p: Path) -> None:
+        try:
+            rp = p.expanduser().resolve()
+        except OSError:
+            rp = p.expanduser()
+        key = str(rp)
+        if key not in seen:
+            seen.add(key)
+            candidates.append(rp)
+
+    for p in recent:
+        if p.stem.lower() == target:
+            add(p)
+    for root in _projects_search_roots():
+        if not root.is_dir():
+            continue
+        try:
+            for p in root.rglob("*.bwproject"):
+                if p.stem.lower() == target:
+                    add(p)
+        except OSError:
+            continue
+    if not candidates:
+        return None, []
+
+    recent_index: dict[str, int] = {}
+    for i, p in enumerate(recent):
+        try:
+            recent_index.setdefault(str(p.resolve()), i)
+        except OSError:
+            pass
+
+    def sort_key(p: Path) -> tuple[int, float, str]:
+        key = str(p)
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        return (recent_index.get(key, 10**9), -mtime, key)
+
+    candidates.sort(key=sort_key)
+    return candidates[0], candidates
+
+
+def get_project() -> dict:
+    """Current opened Bitwig project and resolved project paths (read-only)."""
+    res = bridge_request("GET", "/v1/project", timeout=10)
+    name = str(res.get("name") or "").strip()
+    modified = bool(res.get("modified", False))
+    path, candidates = _resolve_project_path(name)
+    project_dir = path.parent if path else None
+    recordings_dir = project_dir / "recordings" if project_dir else None
+    samples_dir = project_dir / "samples" if project_dir else None
+    data: dict = {
+        "name": name,
+        "modified": modified,
+        "path": str(path) if path else None,
+        "pathResolved": path is not None,
+        "projectDir": str(project_dir) if project_dir else None,
+        "recordingsDir": str(recordings_dir) if recordings_dir else None,
+        "recordingsDirExists": bool(recordings_dir and recordings_dir.is_dir()),
+        "samplesDir": str(samples_dir) if samples_dir else None,
+        "samplesDirExists": bool(samples_dir and samples_dir.is_dir()),
+    }
+    if len(candidates) > 1:
+        data["candidates"] = [str(p) for p in candidates]
+    return canonical_ok(data, verification="verified" if name else "acknowledged")
 
 
 def get_session() -> str:

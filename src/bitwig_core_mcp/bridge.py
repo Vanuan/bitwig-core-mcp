@@ -86,6 +86,11 @@ def bridge_health(base_url: str | None = None) -> dict:
     return bridge_request("GET", "/v1/health", timeout=10, base_url=base_url)
 
 
+def bridge_project(base_url: str | None = None) -> dict:
+    """Current Bitwig project name/modified state from GET /v1/project."""
+    return bridge_request("GET", "/v1/project", timeout=10, base_url=base_url)
+
+
 def project_tempo(default: float | None = None, base_url: str | None = None) -> float | None:
     """Live Bitwig project tempo (beats/minute) from GET /v1/session, or default."""
     try:

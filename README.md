@@ -17,6 +17,7 @@ endpoint; generic device access uses `/v1/devices` and `/v1/device/param`.
 | `bridge_health` | Raw bridge diagnostic: host/app/API version, importer extension, transport state. |
 | `server_status` | Canonical structured health envelope (`ok`, `backend`, `verification`, `data` with `connected`). |
 | `get_session` | Formatted session snapshot: transport, tracks (DRUM flag, mute/solo/armed), scenes, occupied clip slots. |
+| `get_project` | Current opened project: `name`, `modified`, resolved `.bwproject` `path`, `projectDir`, `recordingsDir`, `samplesDir` (with existence flags). Read-only; path resolution combines the host project name with recent-project state and the project root. |
 | `list_tracks` | Canonical structured track list (index, name, type, `hasDrumPads`, mute, solo, normalized volume). Bounded to the 64-track bank. |
 | `list_scenes` | Canonical structured scene list (index, name, `occupied`, `occupiedTrackCount`). Read-only. |
 | `launch_clip` | Canonical Clip Launcher launch by track selector + slot. **May start transport playback.** |
@@ -79,6 +80,7 @@ from bitwig_core_mcp.bridge import (
     BridgeError,
     bridge_request,
     bridge_health,
+    bridge_project,
     project_tempo,
     bridge_track,
     resolve_track,
@@ -89,6 +91,7 @@ from bitwig_core_mcp.core import (
     capabilities_payload,
     format_session,
     server_status,
+    get_project,
     get_session,
     list_tracks,
     list_scenes,

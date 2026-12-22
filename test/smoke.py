@@ -65,6 +65,7 @@ async def run():
                     "bridge_health",
                     "server_status",
                     "get_session",
+                    "get_project",
                     "list_tracks",
                     "list_scenes",
                     "launch_clip",
@@ -139,6 +140,21 @@ async def run():
                 "get_session",
                 (not res.isError) and "Transport:" in txt and TRACK in txt,
                 txt[:300],
+            )
+
+            res, txt = await call("get_project", {})
+            data = json.loads(txt) if txt.startswith("{") else {}
+            gp = data.get("data", {}) if isinstance(data, dict) else {}
+            check(
+                "get_project",
+                (not res.isError)
+                and data.get("ok") is True
+                and bool(gp.get("name"))
+                and gp.get("pathResolved") is True
+                and isinstance(gp.get("path"), str)
+                and os.path.isfile(gp.get("path", ""))
+                and isinstance(gp.get("recordingsDir"), str),
+                txt[:500],
             )
 
             res, txt = await call("list_tracks", {})
