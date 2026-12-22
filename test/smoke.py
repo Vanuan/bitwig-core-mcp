@@ -120,6 +120,8 @@ async def run():
                     "edit_audio_event_mix_and_fades",
                     "inspect_clip_container",
                     "edit_clip_container",
+                    "analyze_clip_lengths",
+                    "trim_arranger_clip_to_audio",
                     "transport",
                 ]
             )
@@ -308,6 +310,57 @@ async def run():
                     and isinstance(cdata.get("before"), dict)
                     and isinstance(cdata.get("guard"), dict)
                     and isinstance(data.get("warnings"), list),
+                    txt[:500],
+                )
+
+                res, txt = await call(
+                    "analyze_clip_lengths",
+                    {
+                        "track_index": first_audio["trackIndex"],
+                        "clip_index": first_audio["clipIndex"],
+                    },
+                )
+                data = json.loads(txt) if txt.startswith("{") else {}
+                adata = data.get("data", {}) if isinstance(data, dict) else {}
+                check(
+                    "analyze_clip_lengths (read-only)",
+                    (not res.isError)
+                    and data.get("ok") is True
+                    and isinstance(adata.get("project_bpm"), (int, float))
+                    and isinstance(adata.get("container"), dict)
+                    and isinstance(adata.get("lengths"), dict)
+                    and all(
+                        k in adata.get("lengths", {})
+                        for k in ("container", "model_events", "true_decoded", "audible")
+                    )
+                    and isinstance(adata.get("events"), list)
+                    and isinstance(adata.get("safe_to_trim"), bool)
+                    and isinstance(adata.get("unsafe_reasons"), list)
+                    and isinstance(adata.get("recommended_trim"), dict)
+                    and isinstance(adata.get("guard"), dict)
+                    and isinstance(data.get("warnings"), list),
+                    txt[:500],
+                )
+
+                res, txt = await call(
+                    "trim_arranger_clip_to_audio",
+                    {
+                        "track_index": first_audio["trackIndex"],
+                        "clip_index": first_audio["clipIndex"],
+                        "dry_run": True,
+                    },
+                )
+                data = json.loads(txt) if txt.startswith("{") else {}
+                tdata = data.get("data", {}) if isinstance(data, dict) else {}
+                check(
+                    "trim_arranger_clip_to_audio dry_run",
+                    (not res.isError)
+                    and data.get("ok") is True
+                    and tdata.get("dry_run") is True
+                    and tdata.get("applied") is False
+                    and "current_length_beats" in tdata
+                    and "target_length_beats" in tdata
+                    and isinstance(tdata.get("guard"), dict),
                     txt[:500],
                 )
 

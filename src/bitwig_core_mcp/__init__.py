@@ -28,6 +28,7 @@ from .audio_events import (
     set_audio_stretch_and_tempo,
 )
 from .clip_properties import get_clip_properties, set_clip_properties
+from .clip_analysis import analyze_clip_lengths, trim_arranger_clip_to_audio
 from .core import (
     CAPABILITY_TAGS,
     canonical_ok,
@@ -61,6 +62,7 @@ __all__ = [
     "bridge_project",
     "bridge_request",
     "bridge_track",
+    "analyze_clip_lengths",
     "canonical_ok",
     "capabilities_payload",
     "format_session",
@@ -88,5 +90,6 @@ __all__ = [
     "set_clip_properties",
     "set_device_param",
     "transport",
+    "trim_arranger_clip_to_audio",
     "write_clip",
 ]

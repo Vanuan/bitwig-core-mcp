@@ -10,7 +10,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from . import __version__
 from .bridge import BridgeError, bridge_health as _bridge_health
-from . import audio_events, core
+from . import audio_events, clip_analysis, core
 from .paths import PathResolutionError, list_project_audio_references as _list_project_audio_references
 
 mcp = FastMCP(
@@ -601,8 +601,9 @@ def inspect_clip_container(
         "audio-event guards use Bitwig 5.2 SHA-gated reflection (single Undo step). "
         "timeline_start_beat MOVES the Arrangement clip on the timeline; "
         "timeline_length_beats / timeline_end_beat RESIZE it; play_start_beat / "
-        "play_stop_beat set the playback region (Bitwig ignores playStop while "
-        "loopEnabled=true; the readback returns verified=false plus a warning); "
+        "play_stop_beat set the playback region (Bitwig couples playStop to loopEnd "
+        "while loopEnabled=true; the readback returns verified=false plus a warning—do "
+        "not retry unless setting loop_enabled=false); "
         "loop_start_beat / loop_length_beats / loop_enabled set looping; name renames the "
         "clip. Audio-event content_start_beat is separate (edit_audio_event_mix_and_fades). "
         "Moving/resizing across a sibling clip on the same lane returns 409 clip_overlap "
@@ -658,6 +659,98 @@ def edit_clip_container(
         allow_overlap=allow_overlap,
         dry_run=dry_run,
         label=label,
+        expected_clip_name=expected_clip_name,
+        expected_sample_name=expected_sample_name,
+        expected_start_beat=expected_start_beat,
+        expected_length_beats=expected_length_beats,
+        expected_bpm=expected_bpm,
+        expected_mode=expected_mode,
+        expected_warp_points=expected_warp_points,
+        expected_event_count=expected_event_count,
+    )
+
+
+@mcp.tool(
+    title="Analyze clip lengths",
+    description=(
+        "Read-only reconciliation of clip length sources for a Launcher slot, unselected "
+        "Arrangement clip (track_index + clip_index), or selected Arrangement clip "
+        "(arranger_selected=true). Decodes each event's sourceFilePath to true PCM EOF and "
+        "scans for the last audible sample above silence_threshold_db (with tail_margin_sec), "
+        "projecting both through the event's warp map (or project BPM in RAW mode) into clip-local "
+        "and Arrangement timeline beats. Returns project_bpm, track_end_beat, container bounds, "
+        "lengths (container, model_events, true_decoded, audible), per-event breakdown, "
+        "safe_to_trim/unsafe_reasons (False for loop_enabled, missing/unreadable source, or empty "
+        "events), recommended_trim exact and snap_beats-rounded-up values for audible and "
+        "decoded_eof, warnings (including header_duration_mismatch), and a fresh expected_* guard. "
+        "snap_beats=4.0 snaps recommendations up to the next 4/4 bar; null for exact. Does not mutate Bitwig. "
+        "For unselected Arrangement clips this requires the 5.2 SHA-gated reflection layer."
+    ),
+)
+def analyze_clip_lengths(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    slot: int | None = None,
+    clip_index: int | None = None,
+    arranger_selected: bool = False,
+    silence_threshold_db: float = -60.0,
+    tail_margin_sec: float = 0.25,
+    snap_beats: float | None = 4.0,
+) -> str:
+    return _canonical_tool(
+        clip_analysis.analyze_clip_lengths,
+        track_name=track_name,
+        track_index=track_index,
+        slot=slot,
+        clip_index=clip_index,
+        arranger_selected=arranger_selected,
+        silence_threshold_db=silence_threshold_db,
+        tail_margin_sec=tail_margin_sec,
+        snap_beats=snap_beats,
+    )
+
+
+@mcp.tool(
+    title="Trim Arrangement clip to audio (dry-run first)",
+    description=(
+        "Safe, dry-run-first overhang trim for an unlooped Arrangement clip (track_index + "
+        "clip_index). Runs analyze_clip_lengths, then fails closed without mutation if "
+        "safe_to_trim is false (returns unsafe_reasons such as clip_is_looped) or if the "
+        "recommended target is >= the current container length (returns reason no_overhang; "
+        "never extends a clip). mode='audible' (default) or 'decoded_eof'; snap_beats rounds "
+        "up to the next grid multiple (null for exact). dry_run defaults to true and returns "
+        "the before/after plan (current_length_beats, target_length_beats, trimmed_beats, "
+        "warnings, guard). With dry_run=false it calls edit_clip_container with "
+        "timeline_length_beats and the fresh guard (optional expected_* parameters override it), "
+        "returning the verified readback and single-step Bitwig Undo note."
+    ),
+)
+def trim_arranger_clip_to_audio(
+    track_index: int,
+    clip_index: int,
+    mode: Literal["audible", "decoded_eof"] = "audible",
+    silence_threshold_db: float = -60.0,
+    tail_margin_sec: float = 0.25,
+    snap_beats: float | None = 4.0,
+    dry_run: bool = True,
+    expected_clip_name: str | None = None,
+    expected_sample_name: str | None = None,
+    expected_start_beat: float | None = None,
+    expected_length_beats: float | None = None,
+    expected_bpm: float | None = None,
+    expected_mode: str | None = None,
+    expected_warp_points: int | None = None,
+    expected_event_count: int | None = None,
+) -> str:
+    return _canonical_tool(
+        clip_analysis.trim_arranger_clip_to_audio,
+        track_index=track_index,
+        clip_index=clip_index,
+        mode=mode,
+        silence_threshold_db=silence_threshold_db,
+        tail_margin_sec=tail_margin_sec,
+        snap_beats=snap_beats,
+        dry_run=dry_run,
         expected_clip_name=expected_clip_name,
         expected_sample_name=expected_sample_name,
         expected_start_beat=expected_start_beat,
