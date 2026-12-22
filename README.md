@@ -141,4 +141,4 @@ optional `default_track`, and `require_drum_pads` (with profile-compatible `no_d
 ```
 
 The shared `bitwig-core-mcp` package is developed alongside `drum-mcp`, `voice-mcp`, and the
-`extension/` Java bridge.
+`bitwig-mcp-backend/` Java bridge.
