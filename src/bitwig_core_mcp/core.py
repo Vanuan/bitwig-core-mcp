@@ -297,6 +297,55 @@ def remove_track(
     )
 
 
+def set_track_state(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    expected_name: str | None = None,
+    mute: bool | None = None,
+    solo: bool | None = None,
+    armed: bool | None = None,
+) -> dict:
+    """Set track mute/solo/armed flags via the public Extension API."""
+    _validate_track_selector(track_name, track_index)
+    if expected_name is not None and not isinstance(expected_name, str):
+        raise BridgeError("expected_name must be a string", 400, "bad_request")
+    for label, value in (("mute", mute), ("solo", solo), ("armed", armed)):
+        if value is not None and not isinstance(value, bool):
+            raise BridgeError(f"{label} must be a boolean", 400, "bad_request")
+    if mute is None and solo is None and armed is None:
+        raise BridgeError(
+            "provide at least one of mute, solo, or armed", 400, "bad_request"
+        )
+    body: dict = {}
+    if track_index is not None:
+        body["trackIndex"] = int(track_index)
+    if track_name is not None and track_name.strip():
+        body["trackName"] = track_name.strip()
+    if expected_name is not None:
+        body["expectedName"] = expected_name
+    if mute is not None:
+        body["mute"] = bool(mute)
+    if solo is not None:
+        body["solo"] = bool(solo)
+    if armed is not None:
+        body["armed"] = bool(armed)
+    res = bridge_request("POST", "/v1/track/state", body=body, timeout=30)
+    track = res.get("track") or {
+        "index": res.get("trackIndex"),
+        "name": res.get("trackName", ""),
+    }
+    verified = bool(res.get("verified", True))
+    return canonical_ok(
+        {
+            "track": track,
+            "requested": res.get("requested"),
+            "warnings": res.get("warnings") or [],
+            "undoLabel": res.get("undoLabel"),
+        },
+        verification="verified" if verified else "acknowledged",
+    )
+
+
 def list_scenes() -> dict:
     """Canonical structured scene list for bitwig-mcp-core/v0."""
     session = bridge_request("GET", "/v1/session", timeout=15)

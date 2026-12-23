@@ -97,6 +97,21 @@ async def run():
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
+            import httpx
+
+            with httpx.Client(timeout=15) as client:
+                sess0 = client.get(
+                    BASE + "/v1/session", headers={"Connection": "close"}
+                ).json()
+            initial_flags = {
+                t.get("index"): {
+                    "name": t.get("name"),
+                    "mute": bool(t.get("mute")),
+                    "solo": bool(t.get("solo")),
+                    "armed": bool(t.get("armed")),
+                }
+                for t in sess0.get("tracks", [])
+            }
             tools = await session.list_tools()
             names = sorted(t.name for t in tools.tools)
             expected = sorted(
@@ -111,6 +126,7 @@ async def run():
                     "create_track",
                     "duplicate_track",
                     "remove_track",
+                    "set_track_state",
                     "list_scenes",
                     "launch_clip",
                     "launch_scene",
@@ -841,6 +857,49 @@ async def run():
                 )
                 if scratch_idx is not None:
                     res, txt = await call(
+                        "set_track_state",
+                        {
+                            "track_index": scratch_idx,
+                            "expected_name": scratch_name,
+                            "mute": True,
+                            "solo": True,
+                            "armed": True,
+                        },
+                    )
+                    data = json.loads(txt) if txt.startswith("{") else {}
+                    st = data.get("data", {}).get("track", {})
+                    check(
+                        "set_track_state",
+                        (not res.isError)
+                        and data.get("ok") is True
+                        and data.get("verification") == "verified"
+                        and st.get("mute") is True
+                        and st.get("solo") is True
+                        and st.get("armed") is True,
+                        txt[:500],
+                    )
+                    res, txt = await call(
+                        "set_track_state",
+                        {
+                            "track_index": scratch_idx,
+                            "expected_name": scratch_name,
+                            "mute": False,
+                            "solo": False,
+                            "armed": False,
+                        },
+                    )
+                    data = json.loads(txt) if txt.startswith("{") else {}
+                    st = data.get("data", {}).get("track", {})
+                    check(
+                        "set_track_state clear",
+                        (not res.isError)
+                        and data.get("verification") == "verified"
+                        and st.get("mute") is False
+                        and st.get("solo") is False
+                        and st.get("armed") is False,
+                        txt[:500],
+                    )
+                    res, txt = await call(
                         "remove_track",
                         {"track_index": scratch_idx, "expected_name": "Wrong Name"},
                     )
@@ -891,6 +950,41 @@ async def run():
                     res, txt = await call("list_tracks", {})
                     data = json.loads(txt) if txt.startswith("{") else {}
                     current = data.get("data", {}).get("tracks", [])
+            with httpx.Client(timeout=15) as client:
+                sess1 = client.get(
+                    BASE + "/v1/session", headers={"Connection": "close"}
+                ).json()
+            current_by_index = {t.get("index"): t for t in sess1.get("tracks", [])}
+            for idx, flags in sorted(initial_flags.items()):
+                cur = current_by_index.get(idx)
+                if cur is None or cur.get("name") != flags["name"]:
+                    continue
+                args = {"track_index": idx, "expected_name": flags["name"]}
+                changed = False
+                for key in ("mute", "solo", "armed"):
+                    if bool(cur.get(key)) != flags[key]:
+                        args[key] = flags[key]
+                        changed = True
+                if changed:
+                    await call("set_track_state", args)
+            with httpx.Client(timeout=15) as client:
+                sess2 = client.get(
+                    BASE + "/v1/session", headers={"Connection": "close"}
+                ).json()
+            final_flags = {
+                t.get("index"): {
+                    "name": t.get("name"),
+                    "mute": bool(t.get("mute")),
+                    "solo": bool(t.get("solo")),
+                    "armed": bool(t.get("armed")),
+                }
+                for t in sess2.get("tracks", [])
+            }
+            check(
+                "track state restored after scratch edits",
+                final_flags == initial_flags,
+                f"initial={initial_flags} final={final_flags}",
+            )
             res, txt = await call("list_tracks", {})
             data = json.loads(txt) if txt.startswith("{") else {}
             after_tracks = [

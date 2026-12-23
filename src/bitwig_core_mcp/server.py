@@ -244,6 +244,34 @@ def remove_track(
 
 
 @mcp.tool(
+    title="Set track state",
+    description=(
+        "Set track mute/solo/armed flags via the public Extension API. Resolve by track_name or "
+        "track_index. Optional expected_name guards against index drift. Provide at least one of "
+        "mute, solo, or armed. Returns the updated track state, requested flags, and verification; "
+        "Bitwig may record one Undo step per changed flag."
+    ),
+)
+def set_track_state(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    expected_name: str | None = None,
+    mute: bool | None = None,
+    solo: bool | None = None,
+    armed: bool | None = None,
+) -> str:
+    return _canonical_tool(
+        core.set_track_state,
+        track_name=track_name,
+        track_index=track_index,
+        expected_name=expected_name,
+        mute=mute,
+        solo=solo,
+        armed=armed,
+    )
+
+
+@mcp.tool(
     title="List scenes (canonical)",
     description=(
         "Structured bitwig-mcp-core/v0 scene list: index, name, whether the scene has any "

@@ -48,6 +48,7 @@ from .core import (
     remove_track,
     server_status,
     set_device_param,
+    set_track_state,
     transport,
     write_clip,
 )
@@ -95,6 +96,7 @@ __all__ = [
     "set_audio_stretch_and_tempo",
     "set_clip_properties",
     "set_device_param",
+    "set_track_state",
     "transport",
     "trim_arranger_clip_to_audio",
     "write_clip",
