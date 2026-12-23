@@ -169,6 +169,134 @@ def list_tracks() -> dict:
     return canonical_ok({"tracks": tracks, "count": len(tracks)})
 
 
+def _validate_track_selector(track_name, track_index, *, required: bool = True) -> None:
+    if track_index is not None:
+        if isinstance(track_index, bool) or not isinstance(track_index, int) or track_index < 0:
+            raise BridgeError("track_index must be a non-negative integer", 400, "bad_request")
+    if track_name is not None and not isinstance(track_name, str):
+        raise BridgeError("track_name must be a string", 400, "bad_request")
+    if required and track_index is None and (track_name is None or not track_name.strip()):
+        raise BridgeError("track_name or track_index is required", 400, "bad_request")
+
+
+def create_track(
+    track_type: str = "instrument",
+    position: int = -1,
+    name: str | None = None,
+) -> dict:
+    """Create a new track at position (-1 appends) using the public Extension API."""
+    tt = (track_type or "instrument").strip().lower()
+    if tt not in ("instrument", "audio", "effect"):
+        raise BridgeError('track_type must be "instrument", "audio", or "effect"', 400, "bad_request")
+    if isinstance(position, bool) or not isinstance(position, int) or position < -1:
+        raise BridgeError("position must be an integer >= -1 (-1 appends)", 400, "bad_request")
+    if name is not None and not isinstance(name, str):
+        raise BridgeError("name must be a string", 400, "bad_request")
+    body: dict = {"type": tt, "position": int(position)}
+    if name is not None and name.strip():
+        body["name"] = name.strip()
+    res = bridge_request("POST", "/v1/track/create", body=body, timeout=30)
+    track = res.get("track") or {
+        "index": res.get("trackIndex"),
+        "name": res.get("trackName", ""),
+        "type": res.get("trackType", ""),
+        "hasDrumPads": bool(res.get("hasDrumPads")),
+    }
+    return canonical_ok(
+        {
+            "track": track,
+            "trackCountBefore": res.get("trackCountBefore"),
+            "trackCountAfter": res.get("trackCountAfter"),
+            "nameApplied": bool(res.get("nameApplied", True)),
+            "undoLabel": res.get("undoLabel"),
+        },
+        verification="verified" if track.get("index") is not None else "acknowledged",
+    )
+
+
+def duplicate_track(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    expected_name: str | None = None,
+    name: str | None = None,
+) -> dict:
+    """Duplicate a track (including its devices and clip slots) via the public API."""
+    _validate_track_selector(track_name, track_index)
+    if expected_name is not None and not isinstance(expected_name, str):
+        raise BridgeError("expected_name must be a string", 400, "bad_request")
+    if name is not None and not isinstance(name, str):
+        raise BridgeError("name must be a string", 400, "bad_request")
+    body: dict = {}
+    if track_index is not None:
+        body["trackIndex"] = int(track_index)
+    if track_name is not None and track_name.strip():
+        body["trackName"] = track_name.strip()
+    if expected_name is not None:
+        body["expectedName"] = expected_name
+    if name is not None and name.strip():
+        body["name"] = name.strip()
+    res = bridge_request("POST", "/v1/track/duplicate", body=body, timeout=30)
+    source = res.get("source") or {
+        "index": res.get("sourceTrackIndex"),
+        "name": res.get("sourceTrackName", ""),
+    }
+    track = res.get("track") or {
+        "index": res.get("newTrackIndex"),
+        "name": res.get("newTrackName", ""),
+        "type": res.get("newTrackType", ""),
+        "hasDrumPads": bool(res.get("newTrackHasDrumPads")),
+    }
+    return canonical_ok(
+        {
+            "source": source,
+            "track": track,
+            "trackCountBefore": res.get("trackCountBefore"),
+            "trackCountAfter": res.get("trackCountAfter"),
+            "nameApplied": bool(res.get("nameApplied", True)),
+            "undoLabel": res.get("undoLabel"),
+        },
+        verification="verified" if track.get("index") is not None else "acknowledged",
+    )
+
+
+def remove_track(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    expected_name: str | None = None,
+    allow_group: bool = False,
+) -> dict:
+    """Remove a track via the public DeleteableObject API (Master is protected)."""
+    _validate_track_selector(track_name, track_index)
+    if expected_name is not None and not isinstance(expected_name, str):
+        raise BridgeError("expected_name must be a string", 400, "bad_request")
+    if not isinstance(allow_group, bool):
+        raise BridgeError("allow_group must be a boolean", 400, "bad_request")
+    body: dict = {}
+    if track_index is not None:
+        body["trackIndex"] = int(track_index)
+    if track_name is not None and track_name.strip():
+        body["trackName"] = track_name.strip()
+    if expected_name is not None:
+        body["expectedName"] = expected_name
+    if allow_group:
+        body["allowGroup"] = True
+    res = bridge_request("POST", "/v1/track/delete", body=body, timeout=30)
+    deleted = res.get("deleted") or {
+        "index": res.get("deletedTrackIndex"),
+        "name": res.get("deletedTrackName", ""),
+        "type": res.get("deletedTrackType", ""),
+    }
+    return canonical_ok(
+        {
+            "deleted": deleted,
+            "trackCountBefore": res.get("trackCountBefore"),
+            "trackCountAfter": res.get("trackCountAfter"),
+            "undoLabel": res.get("undoLabel"),
+        },
+        verification="verified" if deleted.get("index") is not None else "acknowledged",
+    )
+
+
 def list_scenes() -> dict:
     """Canonical structured scene list for bitwig-mcp-core/v0."""
     session = bridge_request("GET", "/v1/session", timeout=15)

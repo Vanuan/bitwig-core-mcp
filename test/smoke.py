@@ -15,6 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SERVER_DIR = HERE.parent
 TRACK = os.environ.get("TRACK_NAME", "Acoustic Drums Kit 3 Clean")
+TRACK_INDEX = int(os.environ.get("TRACK_INDEX", "0"))
 SLOT = int(os.environ.get("SLOT", "7"))
 EXISTING_SLOT = int(os.environ.get("EXISTING_SLOT", "3"))
 BASE = (
@@ -107,6 +108,9 @@ async def run():
                     "get_project",
                     "list_project_audio_references",
                     "list_tracks",
+                    "create_track",
+                    "duplicate_track",
+                    "remove_track",
                     "list_scenes",
                     "launch_clip",
                     "launch_scene",
@@ -415,7 +419,7 @@ async def run():
                 txt[:300],
             )
 
-            res, txt = await call("launch_clip", {"track_name": TRACK, "slot": -1})
+            res, txt = await call("launch_clip", {"track_index": TRACK_INDEX, "slot": -1})
             check(
                 "launch_clip rejects invalid slot",
                 res.isError is True and "bad_request" in txt and "slot >= 0" in txt,
@@ -476,7 +480,7 @@ async def run():
             # ---------------- read_clip / write_clip ----------------
             seed_created = ensure_seed_clip(0, EXISTING_SLOT)
             try:
-                res, txt = await call("read_clip", {"track_name": TRACK, "slot": EXISTING_SLOT})
+                res, txt = await call("read_clip", {"track_index": TRACK_INDEX, "slot": EXISTING_SLOT})
                 data = json.loads(txt) if txt.startswith("{") else {}
                 rd = data.get("data", {}) if isinstance(data, dict) else {}
                 notes = rd.get("notes") or []
@@ -499,7 +503,7 @@ async def run():
                     ),
                     txt[:500],
                 )
-                res, txt = await call("read_clip", {"track_name": TRACK, "slot": SLOT})
+                res, txt = await call("read_clip", {"track_index": TRACK_INDEX, "slot": SLOT})
                 data = json.loads(txt) if txt.startswith("{") else {}
                 rd = data.get("data", {}) if isinstance(data, dict) else {}
                 check(
@@ -514,7 +518,7 @@ async def run():
                 )
                 res, txt = await call(
                     "read_clip",
-                    {"track_name": TRACK, "slot": EXISTING_SLOT, "include_notes": False},
+                    {"track_index": TRACK_INDEX, "slot": EXISTING_SLOT, "include_notes": False},
                 )
                 data = json.loads(txt) if txt.startswith("{") else {}
                 rd = data.get("data", {}) if isinstance(data, dict) else {}
@@ -534,7 +538,7 @@ async def run():
                 res, txt = await call(
                     "write_clip",
                     {
-                        "track_name": TRACK,
+                        "track_index": TRACK_INDEX,
                         "slot": SLOT,
                         "notes": [
                             {"pitch": 36, "startBeats": 0.0, "durationBeats": 0.25, "velocity": 100},
@@ -553,7 +557,7 @@ async def run():
                     is not None,
                     txt[:400],
                 )
-                res, txt = await call("read_clip", {"track_name": TRACK, "slot": SLOT})
+                res, txt = await call("read_clip", {"track_index": TRACK_INDEX, "slot": SLOT})
                 data = json.loads(txt) if txt.startswith("{") else {}
                 rd = data.get("data", {}) if isinstance(data, dict) else {}
                 rn = rd.get("notes") or []
@@ -571,7 +575,7 @@ async def run():
                 res, txt = await call(
                     "write_clip",
                     {
-                        "track_name": TRACK,
+                        "track_index": TRACK_INDEX,
                         "slot": SLOT,
                         "notes": [{"pitch": 40, "startBeats": 0.5, "durationBeats": 0.25, "velocity": 80}],
                     },
@@ -584,7 +588,7 @@ async def run():
                 res, txt = await call(
                     "write_clip",
                     {
-                        "track_name": TRACK,
+                        "track_index": TRACK_INDEX,
                         "slot": SLOT,
                         "overwrite": True,
                         "mode": "merge",
@@ -597,7 +601,7 @@ async def run():
                     (not res.isError) and data.get("data", {}).get("mode") == "merge",
                     txt[:300],
                 )
-                res, txt = await call("read_clip", {"track_name": TRACK, "slot": SLOT})
+                res, txt = await call("read_clip", {"track_index": TRACK_INDEX, "slot": SLOT})
                 data = json.loads(txt) if txt.startswith("{") else {}
                 check(
                     "write_clip merge readback",
@@ -608,7 +612,7 @@ async def run():
                 res, txt = await call(
                     "write_clip",
                     {
-                        "track_name": TRACK,
+                        "track_index": TRACK_INDEX,
                         "slot": SLOT,
                         "overwrite": True,
                         "mode": "replace",
@@ -625,14 +629,14 @@ async def run():
                     and data.get("data", {}).get("clip", {}).get("name") == "Core Smoke Clip",
                     txt[:400],
                 )
-                res, txt = await call("write_clip", {"track_name": TRACK, "slot": SLOT, "notes": []})
+                res, txt = await call("write_clip", {"track_index": TRACK_INDEX, "slot": SLOT, "notes": []})
                 check(
                     "write_clip validates empty notes",
                     res.isError is True and "bad_request" in txt,
                     txt[:300],
                 )
                 res, txt = await call(
-                    "inspect_clip_container", {"track_name": TRACK, "slot": SLOT}
+                    "inspect_clip_container", {"track_index": TRACK_INDEX, "slot": SLOT}
                 )
                 data = json.loads(txt) if txt.startswith("{") else {}
                 clip = data.get("data", {}).get("clip", {}) if isinstance(data, dict) else {}
@@ -648,7 +652,7 @@ async def run():
                 res, txt = await call(
                     "edit_clip_container",
                     {
-                        "track_name": TRACK,
+                        "track_index": TRACK_INDEX,
                         "slot": SLOT,
                         "loop_start_beat": 0.5,
                         "loop_length_beats": 3.0,
@@ -679,7 +683,7 @@ async def run():
                 res, txt = await call(
                     "edit_clip_container",
                     {
-                        "track_name": TRACK,
+                        "track_index": TRACK_INDEX,
                         "slot": SLOT,
                         "loop_enabled": True,
                         "play_stop_beat": 2.75,
@@ -808,6 +812,96 @@ async def run():
                     and abs(float(data.get("data", {}).get("value", -1)) - original) < 0.02,
                     txt[:400],
                 )
+
+            # ---------------- track create / duplicate / remove ----------------
+            res, txt = await call("list_tracks", {})
+            data = json.loads(txt) if txt.startswith("{") else {}
+            before_tracks = [
+                (t.get("index"), t.get("name"), t.get("type"))
+                for t in data.get("data", {}).get("tracks", [])
+            ]
+            scratch_name = "Core Smoke Track"
+            dup_name = "Core Smoke Track Copy"
+            scratch_idx = None
+            try:
+                res, txt = await call(
+                    "create_track",
+                    {"track_type": "instrument", "position": -1, "name": scratch_name},
+                )
+                data = json.loads(txt) if txt.startswith("{") else {}
+                track = data.get("data", {}).get("track", {})
+                scratch_idx = track.get("index")
+                check(
+                    "create_track",
+                    (not res.isError)
+                    and data.get("ok") is True
+                    and scratch_idx is not None
+                    and track.get("name") == scratch_name,
+                    txt[:400],
+                )
+                if scratch_idx is not None:
+                    res, txt = await call(
+                        "remove_track",
+                        {"track_index": scratch_idx, "expected_name": "Wrong Name"},
+                    )
+                    check(
+                        "remove_track expected_name guard",
+                        res.isError is True and "precondition_failed" in txt,
+                        txt[:300],
+                    )
+                    res, txt = await call(
+                        "duplicate_track",
+                        {
+                            "track_index": scratch_idx,
+                            "expected_name": scratch_name,
+                            "name": dup_name,
+                        },
+                    )
+                    data = json.loads(txt) if txt.startswith("{") else {}
+                    dup_track = data.get("data", {}).get("track", {})
+                    dup_idx = dup_track.get("index")
+                    check(
+                        "duplicate_track",
+                        (not res.isError)
+                        and data.get("ok") is True
+                        and dup_idx is not None
+                        and dup_idx != scratch_idx
+                        and dup_track.get("name") == dup_name,
+                        txt[:500],
+                    )
+            finally:
+                res, txt = await call("list_tracks", {})
+                data = json.loads(txt) if txt.startswith("{") else {}
+                current = data.get("data", {}).get("tracks", [])
+                for target_name in (dup_name, scratch_name):
+                    matches = [t for t in current if t.get("name") == target_name]
+                    if not matches:
+                        continue
+                    idx = matches[0].get("index")
+                    res, txt = await call(
+                        "remove_track",
+                        {"track_index": idx, "expected_name": target_name},
+                    )
+                    data = json.loads(txt) if txt.startswith("{") else {}
+                    check(
+                        f"remove_track {target_name}",
+                        (not res.isError) and data.get("ok") is True,
+                        txt[:300],
+                    )
+                    res, txt = await call("list_tracks", {})
+                    data = json.loads(txt) if txt.startswith("{") else {}
+                    current = data.get("data", {}).get("tracks", [])
+            res, txt = await call("list_tracks", {})
+            data = json.loads(txt) if txt.startswith("{") else {}
+            after_tracks = [
+                (t.get("index"), t.get("name"), t.get("type"))
+                for t in data.get("data", {}).get("tracks", [])
+            ]
+            check(
+                "track list restored after scratch edits",
+                after_tracks == before_tracks,
+                f"before={before_tracks} after={after_tracks}",
+            )
 
     if failures:
         print("FAILURES:", failures)

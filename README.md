@@ -2,7 +2,7 @@
 
 Standalone stdio `FastMCP` server and reusable Python client implementing the generic
 [`bitwig-mcp-core/v0`](https://github.com/Vanuan/daw-mcp-specification) subset over the DrumsMCP
-Bitwig extension HTTP API (`127.0.0.1:8182`, bridge 1.12.0+; the generic core tools work from 1.2.0).
+Bitwig extension HTTP API (`127.0.0.1:8182`, bridge 1.13.0+; the generic core tools work from 1.2.0).
 
 This repository is intentionally free of drum-machine kit/pad, snapshot, DSP, warp, and async-job
 semantics. Those belong to profile/DSP servers such as `drum-mcp` and `voice-mcp`, which can reuse
@@ -20,6 +20,9 @@ endpoint; generic device access uses `/v1/devices` and `/v1/device/param`.
 | `get_project` | Current opened project: `name`, `modified`, `projectBinding` (`file`/`untitled`/`ambiguous`/`unknown`), resolved `.bwproject` `path`, `projectDir`, `recordingsDir`, `samplesDir`, `managedSamplesDir`, and discovered `bitwigRoots` (`projects`/`libraries`/`soundContent`). Read-only; live project name is read from `GET /v1/project` on every call and re-resolved immediately when it changes. |
 | `list_project_audio_references` | Read the saved `.bwproject` and list existing audio references (project-relative `recordings/`/`samples/` plus external paths dragged into Bitwig) with `fileId` handles and header-only `soundfile.info` metadata. Warns when the project is modified so you can press Ctrl+S to flush new clips. Read-only. |
 | `list_tracks` | Canonical structured track list (index, name, type, `hasDrumPads`, mute, solo, normalized volume). Bounded to the 64-track bank. |
+| `create_track` | Create an `instrument`, `audio`, or `effect` track via the public `Application` API. `position=-1` appends; optional `name` renames the new track. Returns `track` + counts. |
+| `duplicate_track` | Duplicate a track (devices, clip slots, Arrangement clips) via `Track.duplicate()`. Supports `expected_name` guard and optional `name` rename; returns `source`, new `track`, and counts. Inserting shifts later indices. |
+| `remove_track` | Remove a track via `Track.deleteObject()`. Supports `expected_name` guard; Master is protected and groups require `allow_group=true`. Returns `deleted` + counts. Removing shifts later indices. |
 | `list_scenes` | Canonical structured scene list (index, name, `occupied`, `occupiedTrackCount`). Read-only. |
 | `launch_clip` | Canonical Clip Launcher launch by track selector + slot. **May start transport playback.** |
 | `launch_scene` | Launch a scene by `scene_index` or `scene_name` (if both, they must resolve to the same scene). **May start transport playback and affects every track in the scene**; empty scenes are valid. |

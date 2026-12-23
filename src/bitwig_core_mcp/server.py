@@ -175,6 +175,75 @@ def list_tracks() -> str:
 
 
 @mcp.tool(
+    title="Create track",
+    description=(
+        "Create a new track using the public Extension API. track_type is instrument, audio, "
+        "or effect. position is the insertion index within that track-type list; -1 appends. "
+        "Optional name renames the new track. Returns the new track index/name/type and count."
+    ),
+)
+def create_track(
+    track_type: Literal["instrument", "audio", "effect"] = "instrument",
+    position: int = -1,
+    name: str | None = None,
+) -> str:
+    return _canonical_tool(
+        core.create_track,
+        track_type=track_type,
+        position=position,
+        name=name,
+    )
+
+
+@mcp.tool(
+    title="Duplicate track",
+    description=(
+        "Duplicate a track including its devices and clip slots via the public Bitwig API. "
+        "Resolve by track_name or track_index. Optional expected_name guards against index drift; "
+        "optional name renames the duplicate. Returns source and new track indices/names. "
+        "Inserting a duplicate shifts subsequent track indices; re-query list_tracks before chaining edits."
+    ),
+)
+def duplicate_track(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    expected_name: str | None = None,
+    name: str | None = None,
+) -> str:
+    return _canonical_tool(
+        core.duplicate_track,
+        track_name=track_name,
+        track_index=track_index,
+        expected_name=expected_name,
+        name=name,
+    )
+
+
+@mcp.tool(
+    title="Remove track",
+    description=(
+        "Remove a track via the public DeleteableObject API. Resolve by track_name or track_index. "
+        "Optional expected_name guards against index drift. The Master track is always protected; "
+        "group tracks require allow_group=true. Removing a track shifts subsequent indices; re-query "
+        "list_tracks before chaining edits. Bitwig records a single Undo step."
+    ),
+)
+def remove_track(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    expected_name: str | None = None,
+    allow_group: bool = False,
+) -> str:
+    return _canonical_tool(
+        core.remove_track,
+        track_name=track_name,
+        track_index=track_index,
+        expected_name=expected_name,
+        allow_group=allow_group,
+    )
+
+
+@mcp.tool(
     title="List scenes (canonical)",
     description=(
         "Structured bitwig-mcp-core/v0 scene list: index, name, whether the scene has any "
