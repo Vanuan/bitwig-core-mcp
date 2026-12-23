@@ -2,7 +2,7 @@
 
 Standalone stdio `FastMCP` server and reusable Python client implementing the generic
 [`bitwig-mcp-core/v0`](https://github.com/Vanuan/daw-mcp-specification) subset over the DrumsMCP
-Bitwig extension HTTP API (`127.0.0.1:8182`, bridge 1.14.0+; the generic core tools work from 1.2.0).
+Bitwig extension HTTP API (`127.0.0.1:8182`, bridge 1.15.0+; the generic core tools work from 1.2.0).
 
 This repository is intentionally free of drum-machine kit/pad, snapshot, DSP, warp, and async-job
 semantics. Those belong to profile/DSP servers such as `drum-mcp` and `voice-mcp`, which can reuse

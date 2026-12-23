@@ -357,13 +357,31 @@ def projects_search_roots() -> list[Path]:
     return _dedupe_paths(bitwig_roots()["projects"])
 
 
+def installed_package_roots() -> list[Path]:
+    """Bitwig installed-packages roots (factory samples, presets, multisamples)."""
+    roots: list[Path] = []
+    for cfg in bitwig_config_dirs():
+        pkgs = cfg / "installed-packages"
+        if not pkgs.is_dir():
+            continue
+        try:
+            versions = [p for p in pkgs.iterdir() if p.is_dir()]
+        except OSError:
+            continue
+        versions.sort(key=lambda p: p.name, reverse=True)
+        roots.extend(versions)
+    return _dedupe_paths(roots)
+
+
 def asset_roots() -> list[Path]:
     """Read-only external asset roots: optional env, else Bitwig library/content."""
     explicit = _split_env_paths("BITWIG_ASSET_ROOTS", "BITWIG_MCP_ASSET_ROOTS")
     if explicit:
         return _dedupe_paths(explicit)
     roots = bitwig_roots()
-    return _dedupe_paths(roots["libraries"] + roots["soundContent"])
+    return _dedupe_paths(
+        roots["libraries"] + roots["soundContent"] + installed_package_roots()
+    )
 
 
 def output_roots() -> list[Path]:
