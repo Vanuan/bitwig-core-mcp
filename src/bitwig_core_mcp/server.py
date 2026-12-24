@@ -10,7 +10,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from . import __version__
 from .bridge import BridgeError, bridge_health as _bridge_health
-from . import audio_events, clip_analysis, core
+from . import audio_events, clip_analysis, core, device_settings, render_audio
 from .paths import PathResolutionError, list_project_audio_references as _list_project_audio_references
 
 mcp = FastMCP(
@@ -20,7 +20,10 @@ mcp = FastMCP(
         "(default http://127.0.0.1:8182). Exposes the generic bitwig-mcp-core/v0 tool "
         "subset: capabilities, server_status, get_session, transport, list_tracks, "
         "list_scenes, launch_clip, launch_scene, read_clip, write_clip, list_devices, "
-        "set_device_param, and the raw bridge_health diagnostic. Drum Machine "
+        "set_device_param, the raw bridge_health diagnostic, and 5.2 reflection "
+        "clip/audio-event tools. render_audio_to_wav captures a live Arrangement beat "
+        "range through the PipeWire/Pulse default sink monitor while playing it in Bitwig "
+        "(realtime, not offline render). Drum Machine "
         "kit/grid operations live in the drum-mcp server; audio DSP and vocal alignment "
         "live in dedicated DSP servers. Multiple controllers share selection, focus, "
         "undo history, and transport. Launching a clip or scene may start playback. "
@@ -68,7 +71,7 @@ def capabilities() -> str:
             server_version=__version__,
             profiles=[],
             extensions=[],
-            capabilities=[*core.CAPABILITY_TAGS, "media"],
+            capabilities=[*core.CAPABILITY_TAGS, "track-edit", "media"],
             conformance="declared",
         )
     )
@@ -246,10 +249,10 @@ def remove_track(
 @mcp.tool(
     title="Set track state",
     description=(
-        "Set track mute/solo/armed flags via the public Extension API. Resolve by track_name or "
-        "track_index. Optional expected_name guards against index drift. Provide at least one of "
-        "mute, solo, or armed. Returns the updated track state, requested flags, and verification; "
-        "Bitwig may record one Undo step per changed flag."
+        "Set track mute/solo/armed flags and/or normalized volume (0..1) via the public Extension "
+        "API. Resolve by track_name or track_index. Optional expected_name guards against index "
+        "drift. Provide at least one of mute, solo, armed, or volume. Returns the updated track "
+        "state, requested values, and verification; Bitwig may record one Undo step per changed flag."
     ),
 )
 def set_track_state(
@@ -259,6 +262,7 @@ def set_track_state(
     mute: bool | None = None,
     solo: bool | None = None,
     armed: bool | None = None,
+    volume: float | None = None,
 ) -> str:
     return _canonical_tool(
         core.set_track_state,
@@ -268,6 +272,7 @@ def set_track_state(
         mute=mute,
         solo=solo,
         armed=armed,
+        volume=volume,
     )
 
 
@@ -601,9 +606,11 @@ def write_clip(
     description=(
         "List devices on a resolved track, or on the selected track when no selector is "
         "given (no selected track -> precondition_failed). Bounded to the first 8 devices "
-        "per track and the bridge's 64-track bank. include_parameters reads the active "
+        "per track and the bridge's 64-track bank. include_parameters reads only the active "
         "remote-control page (up to 8 params) and may change selected track/device/page "
-        "focus; otherwise read-only."
+        "focus; otherwise read-only. To discover other pages, call set_device_param with a "
+        "page_index and a deliberately nonmatching param_name (no write, page stays selected), "
+        "then list again."
     ),
 )
 def list_devices(
@@ -626,10 +633,13 @@ def list_devices(
         "track), device by device_index/device_name (omitted -> first instrument/device "
         "on the resolved track; precondition_failed when absent), and parameter by "
         "param_index/param_name on the active remote-control page (optional page_index). "
-        "All targets and value/expected_current are validated before writing. "
+        "page_index is applied before parameter lookup: a nonmatching param_name selects "
+        "the page and fails with param_not_found without writing, which enables safe page "
+        "discovery with list_devices(include_parameters=true). param_name matches exact "
+        "case-insensitive then unique substring (ambiguous_param on ties). "
         "expected_current mismatch -> precondition_failed with no write (tolerance 1e-4). "
-        "May change selected track/device/page focus; returns observed value and "
-        "verification=verified when read back, otherwise acknowledged."
+        "May change selected track/device/page focus; returns observed value, displayed, "
+        "pageIndex and verification=verified when read back, otherwise acknowledged."
     ),
 )
 def set_device_param(
@@ -654,6 +664,141 @@ def set_device_param(
         param_name=param_name,
         page_index=page_index,
         expected_current=expected_current,
+    )
+
+
+@mcp.tool(
+    title="Get device voicing",
+    description=(
+        "Read Bitwig 5.2 device voicing settings not exposed by the public Controller "
+        "API (e.g. Polymer Inspector): user-visible voices, desiredVoices, "
+        "softVoiceLimit, rawVoices, voiceMode (Wyl), retrigger (BwI), notePriority "
+        "(UmB), noteSource, triggerMode, and secondary counters. Read-only."
+    ),
+)
+def get_device_voicing(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    device_index: int | None = None,
+    device_name: str | None = None,
+) -> str:
+    return _canonical_tool(
+        device_settings.get_device_voicing,
+        track_name=track_name,
+        track_index=track_index,
+        device_index=device_index,
+        device_name=device_name,
+    )
+
+
+@mcp.tool(
+    title="Set device voicing",
+    description=(
+        "Set Bitwig 5.2 device voicing settings and verify readback. `voices` is the "
+        "Inspector Voices value (1..64; 1 = mono). `voice_mode` accepts Wyl enum names "
+        "(ALTERNATING_VOICES, TRUE_MONO). `retrigger` accepts BwI names (NEVER, "
+        "ON_NOTE_ON, ALWAYS). `note_priority` accepts UmB names (e.g. LAST). "
+        "apply=false performs a dry run without mutation. Reflection-gated to 5.2."
+    ),
+)
+def set_device_voicing(
+    voices: int | None = None,
+    voice_mode: str | None = None,
+    retrigger: str | None = None,
+    note_priority: str | None = None,
+    apply: bool = True,
+    label: str | None = None,
+    track_name: str | None = None,
+    track_index: int | None = None,
+    device_index: int | None = None,
+    device_name: str | None = None,
+) -> str:
+    return _canonical_tool(
+        device_settings.set_device_voicing,
+        voices=voices,
+        voice_mode=voice_mode,
+        retrigger=retrigger,
+        note_priority=note_priority,
+        apply=apply,
+        label=label,
+        track_name=track_name,
+        track_index=track_index,
+        device_index=device_index,
+        device_name=device_name,
+    )
+
+
+@mcp.tool(
+    title="Inspect device modulation",
+    description=(
+        "List modulation sources and mappings on a Bitwig 5.2 device target (mappings "
+        "include rawAmount and parameter-scaled amount), plus optionally the internal "
+        "parameter table (index, key, label, display value, path). Use it as a state "
+        "snapshot and to discover source indexes (e.g. multiple VELOCITY expressions) and "
+        "parameter indexes/paths for duplicate keys such as CUTOFF. Read-only."
+    ),
+)
+def inspect_device_modulation(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    device_index: int | None = None,
+    device_name: str | None = None,
+    param_filter: str | None = None,
+    include_parameters: bool = True,
+) -> str:
+    return _canonical_tool(
+        device_settings.inspect_device_modulation,
+        track_name=track_name,
+        track_index=track_index,
+        device_index=device_index,
+        device_name=device_name,
+        param_filter=param_filter,
+        include_parameters=include_parameters,
+    )
+
+
+@mcp.tool(
+    title="Assign device modulation",
+    description=(
+        "Create or update a modulation mapping from a source (source_index or source_short) "
+        "to a device parameter (parameter_index or parameter_key). amount is the raw "
+        "mapping amount in the target's modulation units, not a normalized 0..1 value "
+        "(e.g. 3.0 for CUTOFF in semitones; 0.15 for a 0..1 target). Posting the same "
+        "source/target updates the existing mapping in place; amount=0 zeroes the mapping "
+        "while keeping it. Duplicate sources or ambiguous keys fail closed; resolve them "
+        "with inspect_device_modulation. Pass apply=false for a dry run. Returns "
+        "before/after/created (rawAmount + scaled amount) and verified readback. "
+        "Reflection-gated to 5.2."
+    ),
+)
+def assign_device_modulation(
+    amount: float,
+    source_index: int | None = None,
+    source_short: str | None = None,
+    parameter_key: str | None = None,
+    parameter_index: int | None = None,
+    apply: bool = True,
+    transfer: str | None = None,
+    label: str | None = None,
+    track_name: str | None = None,
+    track_index: int | None = None,
+    device_index: int | None = None,
+    device_name: str | None = None,
+) -> str:
+    return _canonical_tool(
+        device_settings.assign_device_modulation,
+        amount=amount,
+        source_index=source_index,
+        source_short=source_short,
+        parameter_key=parameter_key,
+        parameter_index=parameter_index,
+        apply=apply,
+        transfer=transfer,
+        label=label,
+        track_name=track_name,
+        track_index=track_index,
+        device_index=device_index,
+        device_name=device_name,
     )
 
 
@@ -856,6 +1001,53 @@ def trim_arranger_clip_to_audio(
         expected_mode=expected_mode,
         expected_warp_points=expected_warp_points,
         expected_event_count=expected_event_count,
+    )
+
+
+@mcp.tool(
+    title="Render Arrangement range to WAV",
+    description=(
+        "Render an Arrangement beat range to a persistent WAV using realtime PipeWire/Pulse "
+        "monitor capture. If track_name/track_index is supplied, that track is temporarily soloed "
+        "(and unmuted if muted), other solo flags are cleared, then all mute/solo and transport "
+        "state are restored in finally. With no track selector the current master/solo/mute mix is "
+        "captured. Plays start_beats..end_beats (end_beats is inferred from Arrangement track ends "
+        "when omitted), trims to the exact duration, writes PCM_24 WAV under managed samples or "
+        "output_path, and returns outputFile, range, tempo, capture stats, peak/rms, warnings. "
+        "Realtime capture cannot isolate other applications playing to the same sink; use "
+        "latency_comp_ms to shift the capture window for sample alignment."
+    ),
+)
+def render_audio_to_wav(
+    output_path: str | None = None,
+    track_name: str | None = None,
+    track_index: int | None = None,
+    start_beats: float = 0.0,
+    end_beats: float | None = None,
+    sample_rate: int = 48000,
+    channels: int = 2,
+    overwrite: bool = False,
+    pre_roll_sec: float = 0.3,
+    tail_sec: float = 0.4,
+    latency_comp_ms: float = 0.0,
+    timeout_sec: float | None = None,
+    audio_source: str | None = None,
+) -> str:
+    return _canonical_tool(
+        render_audio.render_audio_to_wav,
+        output_path=output_path,
+        track_name=track_name,
+        track_index=track_index,
+        start_beats=start_beats,
+        end_beats=end_beats,
+        sample_rate=sample_rate,
+        channels=channels,
+        overwrite=overwrite,
+        pre_roll_sec=pre_roll_sec,
+        tail_sec=tail_sec,
+        latency_comp_ms=latency_comp_ms,
+        timeout_sec=timeout_sec,
+        audio_source=audio_source,
     )
 
 

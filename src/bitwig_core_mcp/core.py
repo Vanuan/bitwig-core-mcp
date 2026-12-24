@@ -304,17 +304,26 @@ def set_track_state(
     mute: bool | None = None,
     solo: bool | None = None,
     armed: bool | None = None,
+    volume: float | None = None,
 ) -> dict:
-    """Set track mute/solo/armed flags via the public Extension API."""
+    """Set track mute/solo/armed flags and/or normalized volume via the public API."""
     _validate_track_selector(track_name, track_index)
     if expected_name is not None and not isinstance(expected_name, str):
         raise BridgeError("expected_name must be a string", 400, "bad_request")
     for label, value in (("mute", mute), ("solo", solo), ("armed", armed)):
         if value is not None and not isinstance(value, bool):
             raise BridgeError(f"{label} must be a boolean", 400, "bad_request")
-    if mute is None and solo is None and armed is None:
+    if volume is not None:
+        if (
+            isinstance(volume, bool)
+            or not isinstance(volume, (int, float))
+            or not math.isfinite(volume)
+            or not (0.0 <= float(volume) <= 1.0)
+        ):
+            raise BridgeError("volume must be a normalized number 0..1", 400, "bad_request")
+    if mute is None and solo is None and armed is None and volume is None:
         raise BridgeError(
-            "provide at least one of mute, solo, or armed", 400, "bad_request"
+            "provide at least one of mute, solo, armed, or volume", 400, "bad_request"
         )
     body: dict = {}
     if track_index is not None:
@@ -329,6 +338,8 @@ def set_track_state(
         body["solo"] = bool(solo)
     if armed is not None:
         body["armed"] = bool(armed)
+    if volume is not None:
+        body["volume"] = float(volume)
     res = bridge_request("POST", "/v1/track/state", body=body, timeout=30)
     track = res.get("track") or {
         "index": res.get("trackIndex"),
@@ -835,7 +846,13 @@ def list_devices(
     include_parameters: bool = False,
     default_track: str | None = None,
 ) -> dict:
-    """List devices on a track (or the selected track). Bounded to 8 devices per track."""
+    """List devices on a track (or the selected track). Bounded to 8 devices per track.
+
+    include_parameters reads only the active remote-control page and may change
+    track/device/page focus. Discover other pages by calling set_device_param with
+    page_index and a nonmatching param_name (no write; page stays selected), then
+    listing again.
+    """
     track = _resolve_interactive_track(track_name, track_index, default_track=default_track)
     query: dict = {}
     if track is not None:
@@ -891,7 +908,13 @@ def set_device_param(
     expected_current: float | None = None,
     default_track: str | None = None,
 ) -> dict:
-    """Set one normalized device remote-control parameter after resolving all targets."""
+    """Set one normalized device remote-control parameter after resolving all targets.
+
+    page_index is applied before parameter lookup: a nonmatching param_name selects
+    the page and fails with param_not_found without writing (safe page discovery
+    together with list_devices(include_parameters=True)). param_name matches exact
+    case-insensitive first, then unique substring; duplicates -> ambiguous_param.
+    """
     value_f = _finite_number(value, "value")
     if not (0.0 <= value_f <= 1.0):
         raise BridgeError("value must be a normalized number 0..1", 400, "bad_request")

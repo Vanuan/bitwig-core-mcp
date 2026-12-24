@@ -29,6 +29,13 @@ from .audio_events import (
 )
 from .clip_properties import get_clip_properties, set_clip_properties
 from .clip_analysis import analyze_clip_lengths, trim_arranger_clip_to_audio
+from .device_settings import (
+    assign_device_modulation,
+    get_device_voicing,
+    inspect_device_modulation,
+    set_device_voicing,
+)
+from .render_audio import render_audio_to_wav
 from .core import (
     CAPABILITY_TAGS,
     canonical_ok,
@@ -67,18 +74,21 @@ __all__ = [
     "bridge_request",
     "bridge_track",
     "analyze_clip_lengths",
+    "assign_device_modulation",
     "canonical_ok",
     "capabilities_payload",
     "create_track",
     "duplicate_track",
     "format_session",
     "get_clip_properties",
+    "get_device_voicing",
     "get_project",
     "edit_audio_event_mix_and_fades",
     "edit_clip_container",
     "get_session",
     "inspect_audio_events",
     "inspect_clip_container",
+    "inspect_device_modulation",
     "launch_clip",
     "launch_scene",
     "list_audio_files",
@@ -91,11 +101,13 @@ __all__ = [
     "project_tempo",
     "read_clip",
     "remove_track",
+    "render_audio_to_wav",
     "resolve_track",
     "server_status",
     "set_audio_stretch_and_tempo",
     "set_clip_properties",
     "set_device_param",
+    "set_device_voicing",
     "set_track_state",
     "transport",
     "trim_arranger_clip_to_audio",

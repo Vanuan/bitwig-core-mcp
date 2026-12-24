@@ -134,6 +134,10 @@ async def run():
                     "write_clip",
                     "list_devices",
                     "set_device_param",
+                    "get_device_voicing",
+                    "set_device_voicing",
+                    "inspect_device_modulation",
+                    "assign_device_modulation",
                     "list_arranger_clips",
                     "inspect_audio_events",
                     "set_audio_stretch_and_tempo",
@@ -142,6 +146,7 @@ async def run():
                     "edit_clip_container",
                     "analyze_clip_lengths",
                     "trim_arranger_clip_to_audio",
+                    "render_audio_to_wav",
                     "transport",
                 ]
             )
@@ -171,6 +176,7 @@ async def run():
                     "clip-slots",
                     "clip-notes",
                     "devices",
+                    "track-edit",
                     "media",
                 ],
                 txt[:400],
@@ -424,6 +430,52 @@ async def run():
                     and isinstance(data.get("warnings"), list),
                     txt[:400],
                 )
+
+                if not os.environ.get("SKIP_RENDER_SMOKE"):
+                    render_out = None
+                    try:
+                        res, txt = await call(
+                            "render_audio_to_wav",
+                            {
+                                "track_index": TRACK_INDEX,
+                                "start_beats": 20.0,
+                                "end_beats": 22.0,
+                                "output_path": f"smoke-render-{os.getpid()}.wav",
+                                "overwrite": True,
+                                "timeout_sec": 30,
+                            },
+                        )
+                        data = json.loads(txt) if txt.startswith("{") else {}
+                        rdata = data.get("data", {}) if isinstance(data, dict) else {}
+                        render_out = rdata.get("outputFile")
+                        dur = float(rdata.get("durationSec") or 0.0)
+                        frames = int(rdata.get("frames") or 0)
+                        sr = int(rdata.get("sampleRate") or 0)
+                        check(
+                            "render_audio_to_wav (realtime monitor capture)",
+                            (not res.isError)
+                            and data.get("ok") is True
+                            and data.get("verification") == "verified"
+                            and isinstance(render_out, str)
+                            and Path(render_out).is_file()
+                            and dur > 0
+                            and sr > 0
+                            and abs(frames - dur * sr) <= 2
+                            and float(rdata.get("peak") or 0.0) > 0.0
+                            and isinstance(rdata.get("warnings"), list),
+                            txt[:500],
+                        )
+                    finally:
+                        if render_out:
+                            try:
+                                Path(render_out).unlink()
+                            except OSError:
+                                pass
+                        await call("transport", {"action": "stop"})
+                        await call(
+                            "transport",
+                            {"action": "setPosition", "beats": orig_position},
+                        )
 
             res, txt = await call(
                 "set_audio_stretch_and_tempo",
