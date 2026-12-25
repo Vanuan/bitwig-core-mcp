@@ -84,9 +84,12 @@ def format_session(session: dict) -> str:
             flags.append("solo")
         if tr.get("armed"):
             flags.append("armed")
+        group = ""
+        if tr.get("parentGroupIndex") is not None:
+            group = f" [in group [{tr['parentGroupIndex']}] {tr.get('parentGroupName') or ''}]".rstrip()
         lines.append(
             f"  [{tr['index']}] {tr['name']} ({', '.join(f for f in flags if f)}) "
-            f"vol={float(tr.get('volume', 0)):.3f}"
+            f"vol={float(tr.get('volume', 0)):.3f}{group}"
         )
     scenes = session.get("scenes", [])
     if scenes:
@@ -164,6 +167,8 @@ def list_tracks() -> dict:
                 "mute": bool(tr.get("mute")),
                 "solo": bool(tr.get("solo")),
                 "volume": tr.get("volume"),
+                "parentGroupIndex": tr.get("parentGroupIndex"),
+                "parentGroupName": tr.get("parentGroupName"),
             }
         )
     return canonical_ok({"tracks": tracks, "count": len(tracks)})
@@ -352,6 +357,130 @@ def set_track_state(
             "requested": res.get("requested"),
             "warnings": res.get("warnings") or [],
             "undoLabel": res.get("undoLabel"),
+        },
+        verification="verified" if verified else "acknowledged",
+    )
+
+
+def group_tracks(
+    track_names: list[str] | None = None,
+    track_indexes: list[int] | None = None,
+    track_name: str | None = None,
+    track_index: int | None = None,
+    name: str | None = None,
+) -> dict:
+    """Group selected tracks into a new group track (5.2/6.1 reflection)."""
+    if track_names is not None and track_indexes is not None:
+        raise BridgeError("pass either track_names or track_indexes, not both", 400, "bad_request")
+    if (track_names is not None or track_indexes is not None) and (
+        track_name is not None or track_index is not None
+    ):
+        raise BridgeError(
+            "pass either a list selector or a single track selector, not both", 400, "bad_request"
+        )
+    body: dict = {}
+    if track_indexes is not None:
+        if not isinstance(track_indexes, list) or not track_indexes:
+            raise BridgeError("track_indexes must be a non-empty array", 400, "bad_request")
+        for idx in track_indexes:
+            if isinstance(idx, bool) or not isinstance(idx, int) or idx < 0:
+                raise BridgeError("track_indexes entries must be non-negative integers", 400, "bad_request")
+        body["trackIndexes"] = [int(i) for i in track_indexes]
+    elif track_names is not None:
+        if not isinstance(track_names, list) or not track_names or any(
+            not isinstance(n, str) or not n.strip() for n in track_names
+        ):
+            raise BridgeError("track_names must be a non-empty array of strings", 400, "bad_request")
+        body["trackNames"] = [n.strip() for n in track_names]
+    else:
+        _validate_track_selector(track_name, track_index)
+        if track_index is not None:
+            body["trackIndex"] = int(track_index)
+        if track_name is not None and track_name.strip():
+            body["trackName"] = track_name.strip()
+    if name is not None:
+        if not isinstance(name, str):
+            raise BridgeError("name must be a string", 400, "bad_request")
+        if name.strip():
+            body["name"] = name.strip()
+    res = bridge_request("POST", "/v1/track/group", body=body, timeout=30)
+    verified = bool(res.get("verified", True))
+    return canonical_ok(
+        {
+            "group": res.get("group"),
+            "grouped": res.get("grouped") or [],
+            "requestedName": res.get("requestedName"),
+            "nameApplied": bool(res.get("nameApplied", True)),
+            "trackCountBefore": res.get("trackCountBefore"),
+            "trackCountAfter": res.get("trackCountAfter"),
+            "warnings": res.get("warnings") or [],
+        },
+        verification="verified" if verified else "acknowledged",
+    )
+
+
+def ungroup_track(
+    track_name: str | None = None,
+    track_index: int | None = None,
+) -> dict:
+    """Ungroup one group track, moving its children to the parent group (5.2/6.1 reflection)."""
+    _validate_track_selector(track_name, track_index)
+    body: dict = {}
+    if track_index is not None:
+        body["trackIndex"] = int(track_index)
+    if track_name is not None and track_name.strip():
+        body["trackName"] = track_name.strip()
+    res = bridge_request("POST", "/v1/track/ungroup", body=body, timeout=30)
+    verified = bool(res.get("verified", True))
+    return canonical_ok(
+        {
+            "ungrouped": res.get("ungrouped"),
+            "children": res.get("children") or [],
+            "trackCountBefore": res.get("trackCountBefore"),
+            "trackCountAfter": res.get("trackCountAfter"),
+            "warnings": res.get("warnings") or [],
+        },
+        verification="verified" if verified else "acknowledged",
+    )
+
+
+def move_track(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    target_group_name: str | None = None,
+    target_group_index: int | None = None,
+) -> dict:
+    """Move one track into an existing group track (5.2/6.1 reflection)."""
+    _validate_track_selector(track_name, track_index)
+    if target_group_name is None and target_group_index is None:
+        raise BridgeError(
+            "target_group_name or target_group_index is required", 400, "bad_request"
+        )
+    if target_group_index is not None and (
+        isinstance(target_group_index, bool)
+        or not isinstance(target_group_index, int)
+        or target_group_index < 0
+    ):
+        raise BridgeError("target_group_index must be a non-negative integer", 400, "bad_request")
+    if target_group_name is not None and not isinstance(target_group_name, str):
+        raise BridgeError("target_group_name must be a string", 400, "bad_request")
+    body: dict = {}
+    if track_index is not None:
+        body["trackIndex"] = int(track_index)
+    if track_name is not None and track_name.strip():
+        body["trackName"] = track_name.strip()
+    if target_group_index is not None:
+        body["targetGroupIndex"] = int(target_group_index)
+    if target_group_name is not None and target_group_name.strip():
+        body["targetGroupName"] = target_group_name.strip()
+    res = bridge_request("POST", "/v1/track/move", body=body, timeout=30)
+    verified = bool(res.get("verified", True))
+    return canonical_ok(
+        {
+            "moved": res.get("moved"),
+            "group": res.get("group"),
+            "trackCount": res.get("trackCount"),
+            "warnings": res.get("warnings") or [],
         },
         verification="verified" if verified else "acknowledged",
     )

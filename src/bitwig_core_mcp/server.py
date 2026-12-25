@@ -10,7 +10,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from . import __version__
 from .bridge import BridgeError, bridge_health as _bridge_health
-from . import audio_events, clip_analysis, core, device_settings, render_audio
+from . import audio_events, clip_analysis, core, device_settings, polygrid, render_audio
 from .paths import PathResolutionError, list_project_audio_references as _list_project_audio_references
 
 mcp = FastMCP(
@@ -273,6 +273,77 @@ def set_track_state(
         solo=solo,
         armed=armed,
         volume=volume,
+    )
+
+
+@mcp.tool(
+    title="Group tracks (canonical mixing)",
+    description=(
+        "Group tracks into a new Group track (Bitwig 5.2/6.1 reflection; requires the bridge's "
+        "track-group ops). Select with track_name/track_index or a list via track_names/"
+        "track_indexes. Optional name renames the new group. Returns group, grouped members, "
+        "counts, and verified readback. Grouping inserts a group track and shifts indices; "
+        "re-query list_tracks afterwards."
+    ),
+)
+def mixer_group_tracks(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    track_names: list[str] | None = None,
+    track_indexes: list[int] | None = None,
+    name: str | None = None,
+) -> str:
+    return _canonical_tool(
+        core.group_tracks,
+        track_name=track_name,
+        track_index=track_index,
+        track_names=track_names,
+        track_indexes=track_indexes,
+        name=name,
+    )
+
+
+@mcp.tool(
+    title="Ungroup track (canonical mixing)",
+    description=(
+        "Ungroup one Group track, moving its children to the parent group and removing the "
+        "group track (Bitwig 5.2/6.1 reflection). Resolve by track_name or track_index. "
+        "Returns the ungrouped group, moved children, counts, and verified readback. "
+        "Shifts indices; re-query list_tracks afterwards."
+    ),
+)
+def mixer_ungroup_tracks(
+    track_name: str | None = None,
+    track_index: int | None = None,
+) -> str:
+    return _canonical_tool(
+        core.ungroup_track,
+        track_name=track_name,
+        track_index=track_index,
+    )
+
+
+@mcp.tool(
+    title="Move track into group (canonical mixing)",
+    description=(
+        "Move one track into an existing Group track (Bitwig 5.2/6.1 reflection). Resolve the "
+        "source with track_name/track_index and the target with target_group_name/"
+        "target_group_index. Rejects Master, non-group targets, cycles, and already-grouped "
+        "tracks. Returns moved track, target group, track count, and verified readback."
+    ),
+)
+def mixer_move_track(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    target_group_name: str | None = None,
+    target_group_index: int | None = None,
+) -> str:
+    return _canonical_tool(
+        core.move_track,
+        track_name=track_name,
+        track_index=track_index,
+        target_group_name=target_group_name,
+        target_group_index=target_group_index,
     )
 
 
@@ -799,6 +870,283 @@ def assign_device_modulation(
         track_index=track_index,
         device_index=device_index,
         device_name=device_name,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Poly Grid module-grid reflection (Bitwig 5.2, bridge 1.22+)
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool(
+    title="Inspect Poly Grid",
+    description=(
+        "Inspect a Poly Grid device's module grid (Bitwig 5.2 reflection). Target a "
+        "regular Instrument track device (omit pad_key) or a Drum Machine pad (pad_key). "
+        "Returns module indices, cell coordinates x/y/w/h, intrinsic ports, compact "
+        "parameters (raw + normalized + display + range), and deviceSettings. Read-only; "
+        "the bridge refuses inspect after in-session grid mutations (409 grid_dirty)."
+    ),
+)
+def polygrid_inspect(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    device_index: int | None = 0,
+    device_name: str | None = None,
+    pad_key: int | None = None,
+    module_filter: str | None = None,
+    compact: bool = True,
+) -> str:
+    return _canonical_tool(
+        polygrid.inspect_polygrid,
+        track_name=track_name,
+        track_index=track_index,
+        device_index=device_index,
+        device_name=device_name,
+        pad_key=pad_key,
+        module_filter=module_filter,
+        compact=compact,
+    )
+
+
+@mcp.tool(
+    title="Build Poly Grid patch",
+    description=(
+        "Declaratively build a Poly Grid patch. `spec` = {existing?: {alias: moduleIndex}, "
+        "modules: [{id, module|path, col?, row?, params?, normalized?, curve_points?} | "
+        "{ref: alias, params?}], disconnects?: [[ref, inputPort]], connections?: [[srcRef, "
+        "srcPort, dstRef, dstPort] | {from, from_port, to, to_port, replace}], settings?: "
+        "{voices, trueMono}}. col/row are 0-based grid cells (3-cell pitch, origin x=-2,y=-1; "
+        "auto-flow 4 columns when omitted) — never pixel-scale coordinates. New modules "
+        "append in order from the inspected moduleCount (or start_index when dirty); "
+        "disconnects run before connects; connections replace occupied inputs safely by "
+        "default. Returns aliases, added modules, param readbacks and connections."
+    ),
+)
+def polygrid_build_patch(
+    spec: dict,
+    track_name: str | None = None,
+    track_index: int | None = None,
+    device_index: int | None = 0,
+    device_name: str | None = None,
+    pad_key: int | None = None,
+    start_index: int | None = None,
+    replace_connections: bool = True,
+) -> str:
+    return _canonical_tool(
+        polygrid.build_patch,
+        spec=spec,
+        track_name=track_name,
+        track_index=track_index,
+        device_index=device_index,
+        device_name=device_name,
+        pad_key=pad_key,
+        start_index=start_index,
+        replace_connections=replace_connections,
+    )
+
+
+@mcp.tool(
+    title="Poly Grid add module",
+    description="Add a native Poly Grid module by name or .bwmodule path at grid cells (col/row) or raw x/y.",
+)
+def polygrid_add_module(
+    module_name: str | None = None,
+    module_path: str | None = None,
+    col: int | None = None,
+    row: int | None = None,
+    x: int | None = None,
+    y: int | None = None,
+    track_name: str | None = None,
+    track_index: int | None = None,
+    device_index: int | None = 0,
+    device_name: str | None = None,
+    pad_key: int | None = None,
+) -> str:
+    return _canonical_tool(
+        polygrid.add_module,
+        module_name=module_name,
+        module_path=module_path,
+        col=col,
+        row=row,
+        x=x,
+        y=y,
+        track_name=track_name,
+        track_index=track_index,
+        device_index=device_index,
+        device_name=device_name,
+        pad_key=pad_key,
+    )
+
+
+@mcp.tool(
+    title="Poly Grid connect",
+    description="Connect an intrinsic Poly Grid output port to an input port. replace=true safely disconnects an occupied input first.",
+)
+def polygrid_connect(
+    from_index: int,
+    from_port: str,
+    to_index: int,
+    to_port: str,
+    replace: bool = False,
+    track_name: str | None = None,
+    track_index: int | None = None,
+    device_index: int | None = 0,
+    device_name: str | None = None,
+    pad_key: int | None = None,
+) -> str:
+    return _canonical_tool(
+        polygrid.connect,
+        from_index=from_index,
+        from_port=from_port,
+        to_index=to_index,
+        to_port=to_port,
+        replace=replace,
+        track_name=track_name,
+        track_index=track_index,
+        device_index=device_index,
+        device_name=device_name,
+        pad_key=pad_key,
+    )
+
+
+@mcp.tool(
+    title="Poly Grid disconnect",
+    description="Disconnect one Poly Grid module input port (intrinsic port name).",
+)
+def polygrid_disconnect(
+    module_index: int,
+    to_port: str,
+    track_name: str | None = None,
+    track_index: int | None = None,
+    device_index: int | None = 0,
+    device_name: str | None = None,
+    pad_key: int | None = None,
+) -> str:
+    return _canonical_tool(
+        polygrid.disconnect,
+        module_index=module_index,
+        to_port=to_port,
+        track_name=track_name,
+        track_index=track_index,
+        device_index=device_index,
+        device_name=device_name,
+        pad_key=pad_key,
+    )
+
+
+@mcp.tool(
+    title="Poly Grid move module",
+    description="Move a Poly Grid module to grid cells (col/row) or raw x/y.",
+)
+def polygrid_move_module(
+    module_index: int,
+    col: int | None = None,
+    row: int | None = None,
+    x: int | None = None,
+    y: int | None = None,
+    track_name: str | None = None,
+    track_index: int | None = None,
+    device_index: int | None = 0,
+    device_name: str | None = None,
+    pad_key: int | None = None,
+) -> str:
+    return _canonical_tool(
+        polygrid.move_module,
+        module_index=module_index,
+        col=col,
+        row=row,
+        x=x,
+        y=y,
+        track_name=track_name,
+        track_index=track_index,
+        device_index=device_index,
+        device_name=device_name,
+        pad_key=pad_key,
+    )
+
+
+@mcp.tool(
+    title="Poly Grid set param",
+    description=(
+        "Set a Poly Grid module parameter to a raw value (default) or a normalized 0..1 "
+        "value with normalized=true. Returns before/after raw values and display strings."
+    ),
+)
+def polygrid_set_param(
+    module_index: int,
+    param: str,
+    value: float | int | bool | str,
+    normalized: bool = False,
+    track_name: str | None = None,
+    track_index: int | None = None,
+    device_index: int | None = 0,
+    device_name: str | None = None,
+    pad_key: int | None = None,
+) -> str:
+    return _canonical_tool(
+        polygrid.set_param,
+        module_index=module_index,
+        param=param,
+        value=value,
+        normalized=normalized,
+        track_name=track_name,
+        track_index=track_index,
+        device_index=device_index,
+        device_name=device_name,
+        pad_key=pad_key,
+    )
+
+
+@mcp.tool(
+    title="Poly Grid set curve",
+    description="Set a Poly Grid Segments curve: points=[{x,y,curve?}] with x/y in 0..1.",
+)
+def polygrid_set_curve(
+    module_index: int,
+    points: list[dict],
+    param: str = "CURVE",
+    track_name: str | None = None,
+    track_index: int | None = None,
+    device_index: int | None = 0,
+    device_name: str | None = None,
+    pad_key: int | None = None,
+) -> str:
+    return _canonical_tool(
+        polygrid.set_curve,
+        module_index=module_index,
+        points=points,
+        param=param,
+        track_name=track_name,
+        track_index=track_index,
+        device_index=device_index,
+        device_name=device_name,
+        pad_key=pad_key,
+    )
+
+
+@mcp.tool(
+    title="Poly Grid set device setting",
+    description="Set Poly Grid device voices (1..64) and/or trueMono.",
+)
+def polygrid_set_setting(
+    voices: int | None = None,
+    true_mono: bool | None = None,
+    track_name: str | None = None,
+    track_index: int | None = None,
+    device_index: int | None = 0,
+    device_name: str | None = None,
+    pad_key: int | None = None,
+) -> str:
+    return _canonical_tool(
+        polygrid.set_setting,
+        voices=voices,
+        true_mono=true_mono,
+        track_name=track_name,
+        track_index=track_index,
+        device_index=device_index,
+        device_name=device_name,
+        pad_key=pad_key,
     )
 
 
