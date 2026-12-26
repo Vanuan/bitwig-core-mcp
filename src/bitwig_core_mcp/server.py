@@ -10,7 +10,17 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from . import __version__
 from .bridge import BridgeError, bridge_health as _bridge_health
-from . import audio_events, clip_analysis, core, device_settings, polygrid, render_audio
+from . import (
+    app_actions,
+    audio_events,
+    clip_analysis,
+    core,
+    device_layers,
+    device_settings,
+    polygrid,
+    render_audio,
+    track_tree,
+)
 from .paths import PathResolutionError, list_project_audio_references as _list_project_audio_references
 
 mcp = FastMCP(
@@ -299,6 +309,254 @@ def set_track_state(
 
 
 @mcp.tool(
+    title="Track tree (canonical mixing)",
+    description=(
+        "List the flat track bank across all nested tracks, including tracks hidden "
+        "inside Group tracks. Returns index, name, type, mute, solo, normalized "
+        "volume/volumeDisplayed, parentGroupIndex/parentGroupName, and a compact "
+        "devices list per track. Read-only."
+    ),
+)
+def mixer_track_tree() -> str:
+    return _canonical_tool(track_tree.mixer_track_tree)
+
+
+@mcp.tool(
+    title="List initialized group children",
+    description=(
+        "List tracks in the bridge's dedicated group-child bank (currently fixed to "
+        "the group track initialized at startup, Track 4 on the reference project). "
+        "Returns groupIndex, expanded, and child rows with device summaries. Use "
+        "mixer_track_tree when you need children of any visible group."
+    ),
+)
+def list_group_children() -> str:
+    return _canonical_tool(track_tree.list_group_children)
+
+
+@mcp.tool(
+    title="List host actions (canonical actions)",
+    description=(
+        "List Bitwig host application actions from Application.getActions(), "
+        "optionally filtered by id/name/category substring. Read-only; invocation "
+        "is not yet exposed by the bridge."
+    ),
+)
+def actions_list(query: str | None = None) -> str:
+    return _canonical_tool(app_actions.actions_list, query=query)
+
+
+@mcp.tool(
+    title="Delete device (canonical devices)",
+    description=(
+        "Delete one device from a visible track (track_name/track_index) or a flat "
+        "track including hidden group children (flat_name/flat_index). Resolve the "
+        "device by device_index or device_name. Returns deleted device, before/after "
+        "counts, remaining devices, and verified readback."
+    ),
+)
+def devices_delete(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    flat_index: int | None = None,
+    flat_name: str | None = None,
+    device_index: int | None = None,
+    device_name: str | None = None,
+) -> str:
+    return _canonical_tool(
+        device_layers.devices_delete,
+        track_name=track_name,
+        track_index=track_index,
+        flat_index=flat_index,
+        flat_name=flat_name,
+        device_index=device_index,
+        device_name=device_name,
+    )
+
+
+@mcp.tool(
+    title="List device layers (canonical devices)",
+    description=(
+        "List layers of the bridge-initialized layered device (Instrument Layer; "
+        "currently Track 5 / device 0 on the reference project). Returns each "
+        "layer's index, name, normalized volume/display, mute/solo, and nested device "
+        "summaries. Read-only."
+    ),
+)
+def devices_layer_list(
+    track_index: int | None = None,
+    device_index: int | None = None,
+) -> str:
+    return _canonical_tool(
+        device_layers.devices_layer_list,
+        track_index=track_index,
+        device_index=device_index,
+    )
+
+
+@mcp.tool(
+    title="Add device layer (canonical devices)",
+    description=(
+        "Append a new empty layer to the bridge-initialized layered device using "
+        "Bitwig's nested-chain API inside an undo transaction. Returns layers before/after "
+        "and the updated layer list."
+    ),
+)
+def devices_layer_add(
+    track_index: int | None = None,
+    device_index: int | None = None,
+) -> str:
+    return _canonical_tool(
+        device_layers.devices_layer_add,
+        track_index=track_index,
+        device_index=device_index,
+    )
+
+
+@mcp.tool(
+    title="Set device layer state (canonical devices)",
+    description=(
+        "Set a layer's normalized volume (0..1), mute, solo, and/or name and return "
+        "verified readback. Layer indices are 0-based within the initialized layered device."
+    ),
+)
+def devices_layer_set(
+    layer_index: int,
+    volume: float | None = None,
+    mute: bool | None = None,
+    solo: bool | None = None,
+    name: str | None = None,
+    track_index: int | None = None,
+    device_index: int | None = None,
+) -> str:
+    return _canonical_tool(
+        device_layers.devices_layer_set,
+        layer_index=layer_index,
+        volume=volume,
+        mute=mute,
+        solo=solo,
+        name=name,
+        track_index=track_index,
+        device_index=device_index,
+    )
+
+
+@mcp.tool(
+    title="Insert device into layer",
+    description=(
+        "Insert a native device (device_uuid), load a preset/sample file (file_path), "
+        "or copy devices (copy_from_track_index / copy_from_flat_index / "
+        "copy_from_group_child_index|name + copy_from_device_indexes) into a layer. "
+        "Returns device readback and verification."
+    ),
+)
+def devices_layer_device_insert(
+    layer_index: int,
+    position: str = "end",
+    device_uuid: str | None = None,
+    file_path: str | None = None,
+    copy_from_track_index: int | None = None,
+    copy_from_flat_index: int | None = None,
+    copy_from_group_child_index: int | None = None,
+    copy_from_group_child_name: str | None = None,
+    copy_from_device_indexes: list[int] | None = None,
+    copy_from_device_index: int | None = None,
+    track_index: int | None = None,
+    device_index: int | None = None,
+) -> str:
+    return _canonical_tool(
+        device_layers.devices_layer_device_insert,
+        layer_index=layer_index,
+        position=position,
+        device_uuid=device_uuid,
+        file_path=file_path,
+        copy_from_track_index=copy_from_track_index,
+        copy_from_flat_index=copy_from_flat_index,
+        copy_from_group_child_index=copy_from_group_child_index,
+        copy_from_group_child_name=copy_from_group_child_name,
+        copy_from_device_indexes=copy_from_device_indexes,
+        copy_from_device_index=copy_from_device_index,
+        track_index=track_index,
+        device_index=device_index,
+    )
+
+
+@mcp.tool(
+    title="Get layer device parameters",
+    description=(
+        "Read remote-control pages and parameters of a device nested inside a layer "
+        "(layer_index + device_in_layer). Optional page_index selects that page first; "
+        "returns deviceName, pageNames/pageCount/selectedPageIndex, and parameters."
+    ),
+)
+def devices_layer_param_get(
+    layer_index: int,
+    device_in_layer: int = 0,
+    page_index: int | None = None,
+) -> str:
+    return _canonical_tool(
+        device_layers.devices_layer_param_get,
+        layer_index=layer_index,
+        device_in_layer=device_in_layer,
+        page_index=page_index,
+    )
+
+
+@mcp.tool(
+    title="Set layer device parameter",
+    description=(
+        "Set a normalized (0..1) remote-control parameter on a device nested inside a "
+        "layer. Resolve the parameter by param_index or param_name; optional "
+        "page_index and expected_current guard. Returns before/after readback."
+    ),
+)
+def devices_layer_param_set(
+    layer_index: int,
+    value: float,
+    param_index: int | None = None,
+    param_name: str | None = None,
+    device_in_layer: int = 0,
+    page_index: int | None = None,
+    expected_current: float | None = None,
+) -> str:
+    return _canonical_tool(
+        device_layers.devices_layer_param_set,
+        layer_index=layer_index,
+        value=value,
+        param_index=param_index,
+        param_name=param_name,
+        device_in_layer=device_in_layer,
+        page_index=page_index,
+        expected_current=expected_current,
+    )
+
+
+@mcp.tool(
+    title="Set layer automation",
+    description=(
+        "Write boolean arranger automation on a layer parameter (currently mute) "
+        "from sorted points [{time, value}] in beats through Bitwig's document API "
+        "inside an undo transaction. Returns pointsApplied and atomClass."
+    ),
+)
+def devices_layer_automation_set(
+    layer_index: int,
+    points: list[dict],
+    parameter: str = "mute",
+    track_index: int | None = None,
+    device_index: int | None = None,
+) -> str:
+    return _canonical_tool(
+        device_layers.devices_layer_automation_set,
+        layer_index=layer_index,
+        points=points,
+        parameter=parameter,
+        track_index=track_index,
+        device_index=device_index,
+    )
+
+
+@mcp.tool(
     title="Group tracks (canonical mixing)",
     description=(
         "Group tracks into a new Group track (Bitwig 5.2/6.1 reflection; requires the bridge's "
@@ -396,12 +654,20 @@ def list_scenes() -> str:
 def list_arranger_clips(
     track_name: str | None = None,
     track_index: int | None = None,
+    group_child_name: str | None = None,
+    group_child_index: int | None = None,
+    flat_name: str | None = None,
+    flat_index: int | None = None,
     include_events: bool = False,
 ) -> str:
     return _canonical_tool(
         audio_events.list_arranger_clips,
         track_name=track_name,
         track_index=track_index,
+        group_child_name=group_child_name,
+        group_child_index=group_child_index,
+        flat_name=flat_name,
+        flat_index=flat_index,
         include_events=include_events,
     )
 

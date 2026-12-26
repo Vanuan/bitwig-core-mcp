@@ -262,6 +262,10 @@ def _with_warnings(payload: dict, warnings: list | None) -> dict:
 def list_arranger_clips(
     track_name: str | None = None,
     track_index: int | None = None,
+    group_child_name: str | None = None,
+    group_child_index: int | None = None,
+    flat_name: str | None = None,
+    flat_index: int | None = None,
     include_events: bool = False,
 ) -> dict:
     """List Arrangement clips through the 5.2 reflection endpoint.
@@ -269,9 +273,39 @@ def list_arranger_clips(
     Read-only. ``clip_index`` is the read-time lane index; re-list after any edit
     that adds, removes, or reorders clips. Each clip includes a compact ``guard``
     object that can be passed back to the write tools.
+
+    Selectors: visible ``track_name``/``track_index``; hidden group children via
+    ``group_child_name``/``group_child_index``; or any flat-bank track via
+    ``flat_name``/``flat_index``. Use only one selector family.
     """
+    selector_families = [
+        track_name is not None or track_index is not None,
+        group_child_name is not None or group_child_index is not None,
+        flat_name is not None or flat_index is not None,
+    ]
+    if sum(1 for selected in selector_families if selected) > 1:
+        raise BridgeError(
+            "pass only one of track_name/track_index, group_child_name/group_child_index, "
+            "or flat_name/flat_index",
+            400,
+            "bad_request",
+        )
     query: dict = {}
-    if track_name is not None or track_index is not None:
+    if group_child_name is not None or group_child_index is not None:
+        if group_child_name is not None:
+            if not isinstance(group_child_name, str) or not group_child_name.strip():
+                raise BridgeError("group_child_name must be a non-empty string", 400, "bad_request")
+            query["groupChildName"] = group_child_name.strip()
+        if group_child_index is not None:
+            query["groupChildIndex"] = _non_negative_int(group_child_index, "group_child_index")
+    elif flat_name is not None or flat_index is not None:
+        if flat_name is not None:
+            if not isinstance(flat_name, str) or not flat_name.strip():
+                raise BridgeError("flat_name must be a non-empty string", 400, "bad_request")
+            query["flatName"] = flat_name.strip()
+        if flat_index is not None:
+            query["flatIndex"] = _non_negative_int(flat_index, "flat_index")
+    elif track_name is not None or track_index is not None:
         if track_index is not None:
             _non_negative_int(track_index, "track_index")
         track, _ = resolve_track(track_name, track_index)

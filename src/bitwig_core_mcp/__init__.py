@@ -27,8 +27,20 @@ from .audio_events import (
     list_arranger_clips,
     set_audio_stretch_and_tempo,
 )
+from .app_actions import actions_list
 from .clip_properties import get_clip_properties, set_clip_properties
 from .clip_analysis import analyze_clip_lengths, trim_arranger_clip_to_audio
+from .device_layers import (
+    devices_delete,
+    devices_layer_add,
+    devices_layer_automation_set,
+    devices_layer_device_insert,
+    devices_layer_list,
+    devices_layer_param_get,
+    devices_layer_param_set,
+    devices_layer_set,
+)
+from .track_tree import list_group_children, mixer_track_tree
 from .device_settings import (
     assign_device_modulation,
     get_device_voicing,
@@ -78,10 +90,19 @@ __all__ = [
     "bridge_request",
     "bridge_track",
     "analyze_clip_lengths",
+    "actions_list",
     "assign_device_modulation",
     "canonical_ok",
     "capabilities_payload",
     "create_track",
+    "devices_delete",
+    "devices_layer_add",
+    "devices_layer_automation_set",
+    "devices_layer_device_insert",
+    "devices_layer_list",
+    "devices_layer_param_get",
+    "devices_layer_param_set",
+    "devices_layer_set",
     "duplicate_track",
     "format_session",
     "get_clip_properties",
@@ -100,9 +121,11 @@ __all__ = [
     "list_audio_files",
     "list_arranger_clips",
     "list_devices",
+    "list_group_children",
     "list_project_audio_references",
     "list_scenes",
     "list_tracks",
+    "mixer_track_tree",
     "move_track",
     "project_info",
     "project_tempo",
