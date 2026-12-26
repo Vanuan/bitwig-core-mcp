@@ -89,7 +89,7 @@ def format_session(session: dict) -> str:
             group = f" [in group [{tr['parentGroupIndex']}] {tr.get('parentGroupName') or ''}]".rstrip()
         lines.append(
             f"  [{tr['index']}] {tr['name']} ({', '.join(f for f in flags if f)}) "
-            f"vol={float(tr.get('volume', 0)):.3f}{group}"
+            f"vol={float(tr.get('volume', 0)):.3f} pan={tr.get('panDisplayed') or tr.get('pan', 0)}{group}"
         )
     scenes = session.get("scenes", [])
     if scenes:
@@ -167,6 +167,9 @@ def list_tracks() -> dict:
                 "mute": bool(tr.get("mute")),
                 "solo": bool(tr.get("solo")),
                 "volume": tr.get("volume"),
+                "volumeDisplayed": tr.get("volumeDisplayed"),
+                "pan": tr.get("pan"),
+                "panDisplayed": tr.get("panDisplayed"),
                 "parentGroupIndex": tr.get("parentGroupIndex"),
                 "parentGroupName": tr.get("parentGroupName"),
             }
@@ -302,6 +305,27 @@ def remove_track(
     )
 
 
+def get_track_state(
+    track_name: str | None = None,
+    track_index: int | None = None,
+) -> dict:
+    """Read one track's state (mute/solo/armed/volume/pan/group) via GET /v1/track/state."""
+    _validate_track_selector(track_name, track_index)
+    query: dict = {}
+    if track_index is not None:
+        query["trackIndex"] = int(track_index)
+    if track_name is not None and track_name.strip():
+        query["trackName"] = track_name.strip()
+    res = bridge_request("GET", "/v1/track/state", query=query, timeout=15)
+    track = res.get("track") or {
+        "index": res.get("trackIndex"),
+        "name": res.get("trackName", ""),
+    }
+    return canonical_ok(
+        {"trackIndex": res.get("trackIndex"), "trackName": res.get("trackName"), "track": track}
+    )
+
+
 def set_track_state(
     track_name: str | None = None,
     track_index: int | None = None,
@@ -310,8 +334,9 @@ def set_track_state(
     solo: bool | None = None,
     armed: bool | None = None,
     volume: float | None = None,
+    pan: float | None = None,
 ) -> dict:
-    """Set track mute/solo/armed flags and/or normalized volume via the public API."""
+    """Set track mute/solo/armed flags and/or normalized volume/pan via the public API."""
     _validate_track_selector(track_name, track_index)
     if expected_name is not None and not isinstance(expected_name, str):
         raise BridgeError("expected_name must be a string", 400, "bad_request")
@@ -326,9 +351,17 @@ def set_track_state(
             or not (0.0 <= float(volume) <= 1.0)
         ):
             raise BridgeError("volume must be a normalized number 0..1", 400, "bad_request")
-    if mute is None and solo is None and armed is None and volume is None:
+    if pan is not None:
+        if (
+            isinstance(pan, bool)
+            or not isinstance(pan, (int, float))
+            or not math.isfinite(pan)
+            or not (-1.0 <= float(pan) <= 1.0)
+        ):
+            raise BridgeError("pan must be a number -1..1 (0 = center)", 400, "bad_request")
+    if mute is None and solo is None and armed is None and volume is None and pan is None:
         raise BridgeError(
-            "provide at least one of mute, solo, armed, or volume", 400, "bad_request"
+            "provide at least one of mute, solo, armed, volume, or pan", 400, "bad_request"
         )
     body: dict = {}
     if track_index is not None:
@@ -345,6 +378,8 @@ def set_track_state(
         body["armed"] = bool(armed)
     if volume is not None:
         body["volume"] = float(volume)
+    if pan is not None:
+        body["pan"] = float(pan)
     res = bridge_request("POST", "/v1/track/state", body=body, timeout=30)
     track = res.get("track") or {
         "index": res.get("trackIndex"),

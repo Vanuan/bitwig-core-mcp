@@ -247,12 +247,32 @@ def remove_track(
 
 
 @mcp.tool(
+    title="Get track state (canonical mixing)",
+    description=(
+        "Read one track's state via the public Controller API: mute, solo, armed, normalized "
+        "volume (0..1) with volumeDisplayed (dB), pan (-1..1, 0 = center) with panDisplayed "
+        "(percent), and group membership. Resolve by track_name or track_index."
+    ),
+)
+def mixer_get_track(
+    track_name: str | None = None,
+    track_index: int | None = None,
+) -> str:
+    return _canonical_tool(
+        core.get_track_state,
+        track_name=track_name,
+        track_index=track_index,
+    )
+
+
+@mcp.tool(
     title="Set track state",
     description=(
-        "Set track mute/solo/armed flags and/or normalized volume (0..1) via the public Extension "
-        "API. Resolve by track_name or track_index. Optional expected_name guards against index "
-        "drift. Provide at least one of mute, solo, armed, or volume. Returns the updated track "
-        "state, requested values, and verification; Bitwig may record one Undo step per changed flag."
+        "Set track mute/solo/armed flags and/or normalized volume (0..1) and/or pan (-1..1, "
+        "0 = center) via the public Extension API. Resolve by track_name or track_index. "
+        "Optional expected_name guards against index drift. Provide at least one of mute, solo, "
+        "armed, volume, or pan. Returns the updated track state, requested values, and "
+        "verification; Bitwig may record one Undo step per changed flag."
     ),
 )
 def set_track_state(
@@ -263,6 +283,7 @@ def set_track_state(
     solo: bool | None = None,
     armed: bool | None = None,
     volume: float | None = None,
+    pan: float | None = None,
 ) -> str:
     return _canonical_tool(
         core.set_track_state,
@@ -273,6 +294,7 @@ def set_track_state(
         solo=solo,
         armed=armed,
         volume=volume,
+        pan=pan,
     )
 
 
